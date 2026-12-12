@@ -1860,9 +1860,9 @@
       const d = state.previewData[fileName] || {};
       const rows = d.preview_rows || [];
       document.getElementById("mapper-title").textContent = `Chọn cột cho file: ${fileName}`;
-      const lower = fileName.toLowerCase();
+      const lower = normVN(fileName);
       document.getElementById("map-doc-type").value =
-        (lower.includes("ngan hang") || lower.includes("ngân hàng") || lower.includes("sao ke") || lower.includes("bank")) ? "bank" : "invoice";
+        (lower.includes("ngan hang") || lower.includes("sao ke") || lower.includes("bank")) ? "bank" : "invoice";
 
       const hrSel = document.getElementById("map-header-row");
       hrSel.innerHTML = rows.map(r => `<option value="${r.row_index}">Dòng ${r.row_index + 1}: ${esc(r.cells.filter(Boolean).slice(0, 5).join(" | "))}</option>`).join("");
@@ -2419,7 +2419,7 @@
       const pkF = document.getElementById("filter-inv-party-kind")?.value || "all";
       const dFrom = document.getElementById("inv-date-from")?.value || "";
       const dTo = document.getElementById("inv-date-to")?.value || "";
-      const q = (document.getElementById("search-all-invoices")?.value || "").trim().toLowerCase();
+      const qRaw = (document.getElementById("search-all-invoices")?.value || "").trim();
 
       const byDir = state.invoices.filter(inv => {
         if (dirF !== "all" && (inv.direction || "sale") !== dirF) return false;
@@ -2452,20 +2452,19 @@
         if (dFrom && inv.invoice_date < dFrom) return false;
         if (dTo && inv.invoice_date > dTo) return false;
         const cfDate = (document.getElementById("cf-inv-date")?.value || "").trim().toLowerCase();
-        const cfNo = normVN(document.getElementById("cf-inv-no")?.value || "").trim();
-        const cfParty = normVN(document.getElementById("cf-inv-party")?.value || "").trim();
+        const cfNo = (document.getElementById("cf-inv-no")?.value || "").trim();
+        const cfParty = (document.getElementById("cf-inv-party")?.value || "").trim();
         const cfTot = (document.getElementById("cf-inv-total")?.value || "").trim();
         const cfRem = (document.getElementById("cf-inv-rem")?.value || "").trim();
-        const cfTx = normVN(document.getElementById("cf-inv-tx")?.value || "").trim();
+        const cfTx = (document.getElementById("cf-inv-tx")?.value || "").trim();
         if (cfDate && !fmtDateVN(inv.invoice_date).toLowerCase().includes(cfDate) && !String(inv.invoice_date || "").includes(cfDate)) return false;
-        if (cfNo && !normVN(`${inv.series}-${inv.invoice_no}`).includes(cfNo)) return false;
-        if (cfParty && !normVN(`${inv.party_name} ${inv.party_tax} ${inv.canonical_name || ""} ${inv.items_summary || ""}`).includes(cfParty)) return false;
+        if (cfNo && !matchVN(`${inv.series}-${inv.invoice_no}`, cfNo)) return false;
+        if (cfParty && !matchVN(`${inv.party_name} ${inv.party_tax} ${inv.canonical_name || ""} ${inv.items_summary || ""}`, cfParty)) return false;
         if (cfTot && !matchNumExpr(inv.total_amount || 0, cfTot)) return false;
         if (cfRem && !matchNumExpr(inv.remaining_amount || 0, cfRem)) return false;
-        if (cfTx && !normVN(`${inv.matched_tx_nos || ""} ${inv.matched_bank_senders || ""}`).includes(cfTx)) return false;
-        if (!q) return true;
-        const hay = normVN(`${inv.series}-${inv.invoice_no} ${fmtDateVN(inv.invoice_date)} ${inv.party_name} ${inv.party_tax} ${inv.buyer_name} ${inv.seller_name} ${inv.canonical_name || ""} ${inv.matched_tx_nos || ""} ${inv.items_summary || ""} ${inv.total_amount}`);
-        return hay.includes(normVN(q));
+        if (cfTx && !matchVN(`${inv.matched_tx_nos || ""} ${inv.matched_bank_senders || ""}`, cfTx)) return false;
+        if (!qRaw) return true;
+        return matchVN(`${inv.series}-${inv.invoice_no} ${fmtDateVN(inv.invoice_date)} ${inv.party_name} ${inv.party_tax} ${inv.buyer_name} ${inv.seller_name} ${inv.canonical_name || ""} ${inv.matched_tx_nos || ""} ${inv.items_summary || ""} ${inv.total_amount}`, qRaw);
       });
 
       if (_invSort.key) {
@@ -2490,7 +2489,18 @@
       if (!tbody) return;
       const { slice, start } = paginateList("allinv", filtered, "pg-allinv", renderAllInvoices);
       if (!slice.length) {
-        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:18px;">Chưa có hóa đơn nào phù hợp bộ lọc.</td></tr>`;
+        let hint = "";
+        if (qRaw && dirF !== "all") {
+          const otherCnt = state.invoices.filter(inv =>
+            (inv.direction || "sale") !== dirF &&
+            matchVN(`${inv.series}-${inv.invoice_no} ${fmtDateVN(inv.invoice_date)} ${inv.party_name} ${inv.party_tax} ${inv.buyer_name} ${inv.seller_name} ${inv.canonical_name || ""} ${inv.items_summary || ""}`, qRaw)
+          ).length;
+          if (otherCnt > 0) {
+            const otherLbl = dirF === "sale" ? "📥 Đầu vào NCC" : "📤 Bán ra";
+            hint = `<div style="margin-top:8px;">💡 Có <strong>${otherCnt} hóa đơn</strong> khớp "${esc(qRaw)}" bên mục <strong>${otherLbl}</strong> — <button class="btn btn-sm btn-primary" onclick="setInvoiceDirFilter('all')">Hiện Tất cả (${otherCnt})</button></div>`;
+          }
+        }
+        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:18px;">Chưa có hóa đơn nào phù hợp bộ lọc hiện tại.${hint}</td></tr>`;
         return;
       }
 
@@ -2561,12 +2571,12 @@
 
     function renderUnmatchedInvoices() {
       const dirFilter = document.getElementById("filter-unmatched-inv-dir")?.value || "all";
-      const q = (document.getElementById("search-unmatched-inv")?.value || "").trim().toLowerCase();
+      const qRaw = (document.getElementById("search-unmatched-inv")?.value || "").trim();
       const filtered = state.unmatchedInvoices.filter(inv => {
         const idir = inv.direction || "sale";
         if (dirFilter !== "all" && idir !== dirFilter) return false;
-        if (!q) return true;
-        return `${inv.series}-${inv.invoice_no} ${inv.invoice_date} ${inv.buyer_name} ${inv.seller_name} ${inv.buyer_tax_code} ${inv.seller_tax_code} ${inv.total_amount}`.toLowerCase().includes(q);
+        if (!qRaw) return true;
+        return matchVN(`${inv.series}-${inv.invoice_no} ${inv.invoice_date} ${fmtDateVN(inv.invoice_date)} ${inv.buyer_name} ${inv.seller_name} ${inv.buyer_tax_code} ${inv.seller_tax_code} ${inv.total_amount}`, qRaw);
       });
       document.getElementById("unmatched-inv-count").textContent = filtered.length;
       const tbody = document.getElementById("tbody-unmatched-inv");
@@ -2707,18 +2717,18 @@
       const asgF = document.getElementById("filter-allbank-assign")?.value || "all";
       const dFrom = document.getElementById("allbank-date-from")?.value || "";
       const dTo = document.getElementById("allbank-date-to")?.value || "";
-      const q = normVN(document.getElementById("search-allbank")?.value || "").trim();
+      const qRaw = (document.getElementById("search-allbank")?.value || "").trim();
 
       const cfDate = (document.getElementById("cf-bank-date")?.value || "").trim().toLowerCase();
-      const cfTxNo = normVN(document.getElementById("cf-bank-txno")?.value || "").trim();
+      const cfTxNo = (document.getElementById("cf-bank-txno")?.value || "").trim();
       const cfCred = (document.getElementById("cf-bank-cred")?.value || "").trim();
       const cfDeb = (document.getElementById("cf-bank-deb")?.value || "").trim();
-      const cfSender = normVN(document.getElementById("cf-bank-sender")?.value || "").trim();
-      const cfAcc = normVN(document.getElementById("cf-bank-acc")?.value || "").trim();
-      const cfParty = normVN(document.getElementById("cf-bank-party")?.value || "").trim();
-      const cfInv = normVN(document.getElementById("cf-bank-inv")?.value || "").trim();
-      const cfNote = normVN(document.getElementById("cf-bank-note")?.value || "").trim();
-      const cfDetails = normVN(document.getElementById("cf-bank-details")?.value || "").trim();
+      const cfSender = (document.getElementById("cf-bank-sender")?.value || "").trim();
+      const cfAcc = (document.getElementById("cf-bank-acc")?.value || "").trim();
+      const cfParty = (document.getElementById("cf-bank-party")?.value || "").trim();
+      const cfInv = (document.getElementById("cf-bank-inv")?.value || "").trim();
+      const cfNote = (document.getElementById("cf-bank-note")?.value || "").trim();
+      const cfDetails = (document.getElementById("cf-bank-details")?.value || "").trim();
 
       const filtered = (state.allBank || []).filter(b => {
         if (lsF !== "all" && (b.ledger_status || "posted") !== lsF) return false;
@@ -2734,18 +2744,17 @@
         if (dFrom && b.tx_date < dFrom) return false;
         if (dTo && b.tx_date > dTo) return false;
         if (cfDate && !fmtDateVN(b.tx_datetime).toLowerCase().includes(cfDate) && !String(b.tx_date || "").includes(cfDate)) return false;
-        if (cfTxNo && !normVN(b.tx_no).includes(cfTxNo)) return false;
+        if (cfTxNo && !matchVN(b.tx_no, cfTxNo)) return false;
         if (cfCred && !matchNumExpr(b.credit_amount || 0, cfCred)) return false;
         if (cfDeb && !matchNumExpr(b.debit_amount || 0, cfDeb)) return false;
-        if (cfSender && !normVN(`${b.extracted_sender} ${b.raw_counterparty}`).includes(cfSender)) return false;
-        if (cfAcc && !normVN(`${b.counterparty_account} ${b.counterparty_bank}`).includes(cfAcc)) return false;
-        if (cfParty && !normVN(b.canonical_name || "chua gan").includes(cfParty)) return false;
-        if (cfInv && !normVN(b.matched_invoices || "").includes(cfInv)) return false;
-        if (cfNote && !normVN(`${b.tx_category} ${b.note || ""}`).includes(cfNote)) return false;
-        if (cfDetails && !normVN(b.details).includes(cfDetails)) return false;
-        if (!q) return true;
-        const hay = normVN(`${b.tx_no} ${fmtDateVN(b.tx_datetime)} ${b.extracted_sender} ${b.raw_counterparty} ${b.counterparty_account} ${b.counterparty_bank} ${b.canonical_name || ""} ${b.matched_invoices || ""} ${b.details} ${b.note || ""} ${b.credit_amount} ${b.debit_amount}`);
-        return hay.includes(q);
+        if (cfSender && !matchVN(`${b.extracted_sender} ${b.raw_counterparty}`, cfSender)) return false;
+        if (cfAcc && !matchVN(`${b.counterparty_account} ${b.counterparty_bank}`, cfAcc)) return false;
+        if (cfParty && !matchVN(b.canonical_name || "chua gan", cfParty)) return false;
+        if (cfInv && !matchVN(b.matched_invoices || "", cfInv)) return false;
+        if (cfNote && !matchVN(`${b.tx_category} ${b.note || ""}`, cfNote)) return false;
+        if (cfDetails && !matchVN(b.details, cfDetails)) return false;
+        if (!qRaw) return true;
+        return matchVN(`${b.tx_no} ${fmtDateVN(b.tx_datetime)} ${b.extracted_sender} ${b.raw_counterparty} ${b.counterparty_account} ${b.counterparty_bank} ${b.canonical_name || ""} ${b.matched_invoices || ""} ${b.details} ${b.note || ""} ${b.credit_amount} ${b.debit_amount}`, qRaw);
       });
 
       if (_bankSort.key) {
@@ -2830,16 +2839,15 @@
       const cat = document.getElementById("filter-bank-cat").value;
       const dFrom = document.getElementById("bank-date-from").value;
       const dTo = document.getElementById("bank-date-to").value;
-      const q = document.getElementById("search-bank").value.trim().toLowerCase();
+      const qRaw = document.getElementById("search-bank").value.trim();
       const filtered = state.unmatchedBank.filter(b => {
         if (lsF !== "all" && (b.ledger_status || "posted") !== lsF) return false;
         if (cat !== "all" && b.tx_category !== cat) return false;
         if (dFrom && b.tx_date < dFrom) return false;
         if (dTo && b.tx_date > dTo) return false;
-        if (!q) return true;
+        if (!qRaw) return true;
         const amt = isPur ? b.debit_amount : b.credit_amount;
-        const hay = `${b.tx_no} ${b.extracted_sender} ${b.raw_counterparty} ${b.counterparty_account} ${b.details} ${b.note || ""} ${amt} ${b.canonical_name || ""}`.toLowerCase();
-        return hay.includes(q);
+        return matchVN(`${b.tx_no} ${fmtDateVN(b.tx_datetime)} ${b.extracted_sender} ${b.raw_counterparty} ${b.counterparty_account} ${b.details} ${b.note || ""} ${amt} ${b.canonical_name || ""}`, qRaw);
       });
       const sum = filtered.reduce((acc, x) => acc + (isPur ? (x.debit_amount || 0) : (x.credit_amount || 0)), 0);
       document.getElementById("unmatched-bank-summary").textContent = `Tổng lọc: ${filtered.length} giao dịch • ${fmtMoney(sum)}`;
@@ -3006,7 +3014,7 @@
       const f = document.getElementById("filter-match-conf").value;
       const dFrom = document.getElementById("match-date-from").value;
       const dTo = document.getElementById("match-date-to").value;
-      const q = document.getElementById("search-matches").value.trim().toLowerCase();
+      const qRaw = document.getElementById("search-matches").value.trim();
       const filtered = state.matches.filter(m => {
         if (lsF !== "all" && (m.ledger_status || "posted") !== lsF) return false;
         const mDir = m.inv_direction || "sale";
@@ -3018,10 +3026,9 @@
         const mDate = (m.tx_datetime || "").slice(0, 10);
         if (dFrom && mDate < dFrom) return false;
         if (dTo && mDate > dTo) return false;
-        if (!q) return true;
+        if (!qRaw) return true;
         const bAmt = mDir === "purchase" ? m.debit_amount : m.credit_amount;
-        const hay = `${m.invoice_no} ${m.series} ${m.extracted_sender} ${m.raw_counterparty} ${m.buyer_name} ${m.seller_name} ${m.canonical_name || ""} ${m.tx_no} ${bAmt} ${m.total_amount}`.toLowerCase();
-        return hay.includes(q);
+        return matchVN(`${m.invoice_no} ${m.series} ${fmtDateVN(m.tx_datetime)} ${fmtDateVN(m.invoice_date)} ${m.extracted_sender} ${m.raw_counterparty} ${m.buyer_name} ${m.seller_name} ${m.canonical_name || ""} ${m.tx_no} ${bAmt} ${m.total_amount} ${m.note || ""}`, qRaw);
       });
       const sumBank = filtered.reduce((acc, x) => acc + ((x.inv_direction === "purchase" ? x.debit_amount : x.credit_amount) || 0), 0);
       document.getElementById("matches-summary").textContent = `Tổng lọc: ${filtered.length} cặp • ${fmtMoney(sumBank)}`;
@@ -3116,14 +3123,14 @@
 
     function renderCustomerLedger() {
       const st = document.getElementById("filter-ledger-status").value;
-      const q = document.getElementById("search-ledger").value.trim().toLowerCase();
+      const qRaw = document.getElementById("search-ledger").value.trim();
       const filtered = state.customerLedger.filter(c => {
         if (st === "debt" && c.balance <= 0) return false;
         if (st === "overpaid" && c.balance >= 0) return false;
         if (st === "settled" && c.balance !== 0) return false;
-        if (!q) return true;
+        if (!qRaw) return true;
         const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
-        return `${c.canonical_name} ${c.tax_code} ${aliasText}`.toLowerCase().includes(q);
+        return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
       });
       const sumDebt = filtered.reduce((acc, x) => acc + Math.max(0, x.balance || 0), 0);
       const sumEl = document.getElementById("cust-ledger-summary");
@@ -3132,7 +3139,20 @@
       const tbody = document.getElementById("tbody-ledger");
       const { slice, start } = paginateList("ledger", filtered, "pg-ledger", renderCustomerLedger);
       if (!slice.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ khách hàng.</td></tr>`;
+        let hint = "";
+        if (qRaw) {
+          const supHits = (state.customers || []).filter(x => (x.party_role === "supplier" || x.party_role === "both") && matchVN(`${x.canonical_name} ${x.tax_code || ""}`, qRaw));
+          const hiddenCustHits = document.getElementById("chk-only-invoiced")?.checked
+            ? (state.customers || []).filter(x => (x.party_role !== "supplier") && matchVN(`${x.canonical_name} ${x.tax_code || ""}`, qRaw))
+            : [];
+          if (supHits.length > 0) {
+            hint += `<div style="margin-top:8px;">💡 Tìm thấy <strong>${supHits.length} Nhà cung cấp</strong> khớp "${esc(qRaw)}" (VD: <strong>${esc(supHits[0].canonical_name)}</strong>) — <button class="btn btn-sm btn-primary" onclick="document.getElementById('search-sup-ledger').value=document.getElementById('search-ledger').value; switchTab('tab-supplier-ledger', document.querySelector('.tab-btn[data-tab=tab-supplier-ledger]')); renderSupplierLedger();">Sang tab 7. Công Nợ Nhà Cung Cấp</button></div>`;
+          }
+          if (hiddenCustHits.length > 0) {
+            hint += `<div style="margin-top:8px;">💡 Có <strong>${hiddenCustHits.length} khách hàng</strong> trong danh bạ chưa có HĐ/CK phát sinh — <button class="btn btn-sm" onclick="document.getElementById('chk-only-invoiced').checked=false; loadCustomerLedger();">Bỏ tích "Chỉ hiện KH có phát sinh" để xem</button></div>`;
+          }
+        }
+        tbody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ khách hàng phù hợp.${hint}</td></tr>`;
         return;
       }
       tbody.innerHTML = slice.map((c, idx) => {
@@ -3190,14 +3210,14 @@
 
     function renderSupplierLedger() {
       const st = document.getElementById("filter-sup-ledger-status").value;
-      const q = document.getElementById("search-sup-ledger").value.trim().toLowerCase();
+      const qRaw = document.getElementById("search-sup-ledger").value.trim();
       const filtered = state.supplierLedger.filter(c => {
         if (st === "debt" && c.balance <= 0) return false;
         if (st === "overpaid" && c.balance >= 0) return false;
         if (st === "settled" && c.balance !== 0) return false;
-        if (!q) return true;
+        if (!qRaw) return true;
         const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
-        return `${c.canonical_name} ${c.tax_code} ${aliasText}`.toLowerCase().includes(q);
+        return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
       });
       const sumDebt = filtered.reduce((acc, x) => acc + Math.max(0, x.balance || 0), 0);
       const sumEl = document.getElementById("sup-ledger-summary");
@@ -3206,7 +3226,20 @@
       const tbody = document.getElementById("tbody-sup-ledger");
       const { slice, start } = paginateList("supledger", filtered, "pg-supledger", renderSupplierLedger);
       if (!slice.length) {
-        tbody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ nhà cung cấp.</td></tr>`;
+        let hint = "";
+        if (qRaw) {
+          const custHits = (state.customers || []).filter(x => (x.party_role === "customer" || x.party_role === "both") && matchVN(`${x.canonical_name} ${x.tax_code || ""}`, qRaw));
+          const hiddenSupHits = document.getElementById("chk-only-sup-invoiced")?.checked
+            ? (state.customers || []).filter(x => (x.party_role === "supplier" || x.party_role === "both") && matchVN(`${x.canonical_name} ${x.tax_code || ""}`, qRaw))
+            : [];
+          if (custHits.length > 0) {
+            hint += `<div style="margin-top:8px;">💡 Tìm thấy <strong>${custHits.length} Khách hàng bán ra</strong> khớp "${esc(qRaw)}" (VD: <strong>${esc(custHits[0].canonical_name)}</strong>) — <button class="btn btn-sm btn-primary" onclick="document.getElementById('search-ledger').value=document.getElementById('search-sup-ledger').value; switchTab('tab-ledger', document.querySelector('.tab-btn[data-tab=tab-ledger]')); renderCustomerLedger();">Sang tab 6. Công Nợ Khách Hàng</button></div>`;
+          }
+          if (hiddenSupHits.length > 0) {
+            hint += `<div style="margin-top:8px;">💡 Có <strong>${hiddenSupHits.length} nhà cung cấp</strong> trong danh bạ chưa phát sinh HĐ/CK — <button class="btn btn-sm" onclick="document.getElementById('chk-only-sup-invoiced').checked=false; loadSupplierLedger();">Bỏ tích "Chỉ hiện NCC có phát sinh" để xem</button></div>`;
+          }
+        }
+        tbody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ nhà cung cấp phù hợp.${hint}</td></tr>`;
         return;
       }
       tbody.innerHTML = slice.map((c, idx) => {
@@ -3365,7 +3398,7 @@
             ? `<div class="muted" style="color:#047857;">🏦 NH khớp: <strong>${esc(ev.matched_bank_sender)}</strong> (${esc(ev.matched_tx_ref)})</div>`
             : "";
           const itemsHtml = renderInlineItemsHtml(ev.items);
-          const stLow = (ev.invoice_status || "").toLowerCase();
+          const stLow = (ev.invoice_status || "").normalize("NFC").toLowerCase();
           let invStBadge = "";
           if (stLow.includes("thay thế") && !stLow.includes("bị thay thế")) {
             invStBadge = `<span class="badge badge-success">🔄 HĐ Thay thế</span>`;
@@ -3490,18 +3523,34 @@
       if (cid) await openLedgerDetail(cid, dir);
     }
 
+    function prefillNewAliasForCustomer(customerId, partyRole, customerType) {
+      const roleEl = document.getElementById("alias-party-role");
+      const typeEl = document.getElementById("alias-cust-type");
+      const selEl = document.getElementById("alias-cust-select");
+      if (roleEl && partyRole) roleEl.value = partyRole;
+      if (typeEl && customerType) typeEl.value = customerType;
+      if (selEl) {
+        selEl.value = String(customerId);
+        syncSearchableSelect("alias-cust-select");
+      }
+      const inp = document.getElementById("alias-name-input");
+      if (inp) {
+        inp.scrollIntoView({ behavior: "smooth", block: "center" });
+        setTimeout(() => inp.focus(), 250);
+      }
+    }
+
     function renderAliases() {
       const fType = document.getElementById("filter-alias-type").value;
-      const q = document.getElementById("search-aliases").value.trim().toLowerCase();
+      const qRaw = document.getElementById("search-aliases").value.trim();
       const filtered = state.aliases.filter(a => {
         const ct = a.customer_type || "HKD / Công ty";
         const pr = a.party_role || "customer";
         if (fType === "role:supplier" && pr !== "supplier" && pr !== "both") return false;
         else if (fType === "role:customer" && pr !== "customer" && pr !== "both") return false;
         else if (fType !== "all" && !fType.startsWith("role:") && ct !== fType) return false;
-        if (!q) return true;
-        const hay = `${a.canonical_name} ${a.tax_code} ${a.alias_name} ${a.bank_account} ${a.keyword} ${a.note}`.toLowerCase();
-        return hay.includes(q);
+        if (!qRaw) return true;
+        return matchVN(`${a.canonical_name} ${a.tax_code} ${a.alias_name} ${a.bank_account} ${a.keyword} ${a.note}`, qRaw);
       });
       document.getElementById("aliases-summary").textContent = `Tổng lọc: ${filtered.length} / ${state.aliases.length} dòng`;
 
@@ -3515,19 +3564,22 @@
         const isPersonal = (a.customer_type || "") === "Cá nhân";
         const isSup = (a.party_role || "customer") === "supplier";
         const roleTag = isSup ? `<div class="muted">🏭 Nhà cung cấp</div>` : "";
+        const hasAliasRow = Boolean(a.id);
         return `
         <tr>
-          <td><input type="checkbox" class="chk-alias-row" value="${a.id}" /></td>
+          <td>${hasAliasRow ? `<input type="checkbox" class="chk-alias-row" value="${a.id}" />` : ""}</td>
           <td class="stt">${start + idx + 1}</td>
           <td><span class="badge ${isPersonal ? "badge-cyan" : "badge-info"}">${esc(a.customer_type || "HKD / Công ty")}</span>${roleTag}</td>
           <td><strong>${esc(a.canonical_name)}</strong>${a.tax_code ? `<div class="muted">${esc(a.tax_code)}</div>` : ""}</td>
-          <td><strong>${esc(a.alias_name)}</strong></td>
+          <td>${a.alias_name ? `<strong>${esc(a.alias_name)}</strong>` : `<span class="muted">Giống tên HĐ</span>`}</td>
           <td><code>${esc(a.bank_account)}</code></td>
           <td>${esc(a.keyword)}</td>
           <td>${esc(a.note)}</td>
           <td style="white-space:nowrap;">
-            <button class="btn btn-sm" onclick="openEditAliasModal(${a.id})">Sửa</button>
-            <button class="btn btn-sm btn-danger" onclick="deleteAlias(${a.id})">Xóa</button>
+            ${hasAliasRow
+              ? `<button class="btn btn-sm" onclick="openEditAliasModal(${a.id})">Sửa</button>
+                 <button class="btn btn-sm btn-danger" onclick="deleteAlias(${a.id})">Xóa</button>`
+              : `<button class="btn btn-sm btn-primary" onclick="prefillNewAliasForCustomer(${a.customer_id}, '${esc(a.party_role || "customer")}', '${esc(a.customer_type || "HKD / Công ty")}')">+ Gán tên NH</button>`}
           </td>
         </tr>`;
       }).join("");
@@ -3537,20 +3589,30 @@
       return String(str || "")
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
-        .replace(/đ/g, "d")
-        .replace(/Đ/g, "D")
-        .toLowerCase();
+        .replace(/[đĐ]/g, "d")
+        .toLowerCase()
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function matchVN(haystack, rawQuery) {
+      const q = normVN(rawQuery);
+      if (!q) return true;
+      const h = normVN(haystack);
+      if (h.includes(q)) return true;
+      const tokens = q.split(" ").filter(Boolean);
+      return tokens.length > 1 && tokens.every(t => h.includes(t));
     }
 
     function _renderSearchableOptions(selectId, query = "") {
       const dd = document.getElementById(`sd-${selectId}`);
       const sel = document.getElementById(selectId);
       if (!dd || !sel) return;
-      const q = normVN(query).trim();
+      const q = normVN(query);
       const curVal = String(sel.value || "");
       let matches = state.customers.filter(c => {
         if (!q) return true;
-        return normVN(`${c.canonical_name} ${c.tax_code || ""}`).includes(q);
+        return matchVN(`${c.canonical_name} ${c.tax_code || ""}`, query);
       });
       if (q) {
         matches.sort((a, b) => {
@@ -3689,7 +3751,8 @@
     function renderMatchModalRows() {
       const { isPur, txAmt, targetDir, sugs, selectedIds } = _mmContext;
       const showAll = document.getElementById("mm-show-all-inv")?.checked || false;
-      const q = normVN(document.getElementById("mm-inv-search")?.value || "").trim();
+      const qRaw = (document.getElementById("mm-inv-search")?.value || "").trim();
+      const q = normVN(qRaw);
 
       const sugMap = new Map(sugs.map(s => [s.id, s]));
       const pool = [];
@@ -3722,8 +3785,7 @@
 
       const filtered = pool.filter(inv => {
         if (!q) return true;
-        const hay = normVN(`${inv.series}-${inv.invoice_no} ${fmtDateVN(inv.invoice_date)} ${inv.party_name || ""} ${inv.party_tax || ""} ${inv.total_amount} ${inv.remaining_amount}`);
-        return hay.includes(q);
+        return matchVN(`${inv.series}-${inv.invoice_no} ${fmtDateVN(inv.invoice_date)} ${inv.party_name || ""} ${inv.party_tax || ""} ${inv.total_amount} ${inv.remaining_amount}`, qRaw);
       }).slice(0, 120);
 
       const tbody = document.getElementById("tbody-match-suggestions");

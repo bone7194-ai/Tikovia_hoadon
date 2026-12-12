@@ -13,12 +13,13 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-11-v27"
+APP_VERSION = "2026-12-12-v28"
 
 from db import (
     BASE_DIR,
     init_db,
     get_conn,
+    normalize_nfc,
     normalize_text,
     classify_party_kind,
     VALID_INVOICE_STATUS_SQL,
@@ -543,7 +544,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/customers/update":
                 body = self._read_json_body()
                 cid = int(body["customer_id"])
-                cname = (body.get("canonical_name") or "").strip()
+                cname = normalize_nfc(body.get("canonical_name"))
                 if not cname:
                     return self._send_json({"error": "Tên khách hàng không được trống"}, status=400)
                 with get_conn() as conn:
@@ -557,10 +558,10 @@ class AppHandler(BaseHTTPRequestHandler):
                         (
                             cname,
                             normalize_text(cname),
-                            body.get("customer_type", "HKD / Công ty"),
+                            normalize_nfc(body.get("customer_type", "HKD / Công ty")) or "HKD / Công ty",
                             body.get("party_role"),
-                            body.get("tax_code", ""),
-                            body.get("note", ""),
+                            normalize_nfc(body.get("tax_code", "")),
+                            normalize_nfc(body.get("note", "")),
                             cid,
                         ),
                     )
@@ -570,7 +571,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 etype = (body.get("entity_type") or "").strip().lower()
                 eid = int(body.get("entity_id") or 0)
-                note = (body.get("note") or "").strip()
+                note = normalize_nfc(body.get("note"))
                 table_map = {
                     "customer": "customers",
                     "invoice": "invoices",
@@ -629,9 +630,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 aid = int(body["alias_id"])
                 cid = int(body["customer_id"]) if body.get("customer_id") else None
-                cname = (body.get("canonical_name") or "").strip()
-                ctype = (body.get("customer_type") or "").strip()
-                alias_name = (body.get("alias_name") or "").strip()
+                cname = normalize_nfc(body.get("canonical_name"))
+                ctype = normalize_nfc(body.get("customer_type"))
+                alias_name = normalize_nfc(body.get("alias_name"))
                 with get_conn() as conn:
                     if not cid and cname:
                         cid = find_or_create_customer(conn, canonical_name=cname, customer_type=ctype)
@@ -649,10 +650,10 @@ class AppHandler(BaseHTTPRequestHandler):
                                 cid,
                                 alias_name,
                                 normalize_text(alias_name),
-                                (body.get("bank_account") or "").strip(),
-                                (body.get("bank_name") or "").strip(),
-                                (body.get("keyword") or "").strip(),
-                                (body.get("note") or "").strip(),
+                                normalize_nfc(body.get("bank_account")),
+                                normalize_nfc(body.get("bank_name")),
+                                normalize_nfc(body.get("keyword")),
+                                normalize_nfc(body.get("note")),
                                 aid,
                             ),
                         )
@@ -1165,11 +1166,21 @@ class AppHandler(BaseHTTPRequestHandler):
         with get_conn() as conn:
             rows = conn.execute(
                 """
-                SELECT a.*, c.canonical_name, c.tax_code,
+                SELECT a.id,
+                       c.id AS customer_id,
+                       COALESCE(a.alias_name, '') AS alias_name,
+                       COALESCE(a.normalized_alias, '') AS normalized_alias,
+                       COALESCE(a.bank_account, '') AS bank_account,
+                       COALESCE(a.bank_name, '') AS bank_name,
+                       COALESCE(a.keyword, '') AS keyword,
+                       COALESCE(a.note, '') AS note,
+                       COALESCE(a.created_at, c.created_at) AS created_at,
+                       c.canonical_name,
+                       c.tax_code,
                        COALESCE(c.customer_type, 'HKD / Công ty') AS customer_type,
                        COALESCE(c.party_role, 'customer') AS party_role
-                FROM customer_aliases a
-                JOIN customers c ON c.id = a.customer_id
+                FROM customers c
+                LEFT JOIN customer_aliases a ON a.customer_id = c.id
                 ORDER BY party_role ASC, c.customer_type ASC, c.canonical_name ASC, a.id DESC
                 """
             ).fetchall()

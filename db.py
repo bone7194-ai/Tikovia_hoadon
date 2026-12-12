@@ -10,11 +10,18 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 DB_PATH = os.path.join(DATA_DIR, "reconcile.db")
 
 
+def normalize_nfc(text: str | None) -> str:
+    """Normalize text to precomposed Unicode NFC and trim outer whitespace."""
+    if not text:
+        return ""
+    return unicodedata.normalize("NFC", str(text)).strip()
+
+
 def normalize_text(text: str | None) -> str:
     """Normalize Vietnamese text to uppercase ASCII without diacritics or extra spaces."""
     if not text:
         return ""
-    s = str(text).strip()
+    s = normalize_nfc(text)
     s = s.replace("đ", "d").replace("Đ", "D")
     s = unicodedata.normalize("NFD", s)
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
@@ -106,7 +113,7 @@ VALID_INV_I_STATUS_SQL = (
 
 def is_excluded_invoice_status(status: str | None) -> bool:
     """Return True if invoice is cancelled (hủy) or superseded (bị thay thế) and must be excluded from ledgers/matching."""
-    s = (status or "").lower()
+    s = normalize_nfc(status).lower()
     return (
         "hủy" in s
         or "huy" in s
@@ -565,6 +572,31 @@ def init_db():
                 (bid, lf[0] or ""),
             )
 
+        # Repair any legacy decomposed Unicode (NFD / CP1258 combining marks) to standard precomposed NFC
+        for tbl, pk, cols in (
+            ("customers", "id", ("canonical_name", "address", "note")),
+            ("customer_aliases", "id", ("alias_name", "bank_name", "keyword", "note")),
+            ("invoices", "id", ("seller_name", "buyer_name", "buyer_address", "status", "check_result", "note")),
+            ("invoice_items", "id", ("item_name", "unit")),
+            ("bank_transactions", "id", ("raw_counterparty", "extracted_sender", "counterparty_bank", "details", "note")),
+            ("manual_payments", "id", ("note",)),
+            ("exclusion_rules", "id", ("pattern", "note")),
+        ):
+            sel_cols = ", ".join(cols)
+            for row in conn.execute(f"SELECT {pk}, {sel_cols} FROM {tbl}").fetchall():
+                rid = row[0]
+                updates = {}
+                for idx_c, col_name in enumerate(cols, start=1):
+                    val = row[idx_c]
+                    if isinstance(val, str) and not unicodedata.is_normalized("NFC", val):
+                        updates[col_name] = unicodedata.normalize("NFC", val)
+                if updates:
+                    set_sql = ", ".join(f"{k} = ?" for k in updates)
+                    conn.execute(
+                        f"UPDATE {tbl} SET {set_sql} WHERE {pk} = ?",
+                        (*updates.values(), rid),
+                    )
+
         conn.commit()
 
 
@@ -622,8 +654,10 @@ def find_or_create_customer(
     customer_type: str = "",
     party_role: str = "customer",
 ) -> int:
-    canonical_name = (canonical_name or "").strip()
-    tax_code = (tax_code or "").strip()
+    canonical_name = normalize_nfc(canonical_name)
+    tax_code = normalize_nfc(tax_code)
+    address = normalize_nfc(address)
+    note = normalize_nfc(note)
     norm = normalize_text(canonical_name)
 
     def _merge_role(existing_id: int):
@@ -695,10 +729,12 @@ def add_or_update_alias(
     keyword: str = "",
     note: str = "",
 ) -> int:
-    alias_name = (alias_name or "").strip()
+    alias_name = normalize_nfc(alias_name)
     norm_alias = normalize_text(alias_name)
-    bank_account = (bank_account or "").strip()
-    keyword = (keyword or "").strip()
+    bank_account = normalize_nfc(bank_account)
+    bank_name = normalize_nfc(bank_name)
+    keyword = normalize_nfc(keyword)
+    note = normalize_nfc(note)
 
     if bank_account:
         existing = conn.execute(

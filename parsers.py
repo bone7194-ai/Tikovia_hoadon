@@ -7,6 +7,7 @@ from typing import Any
 import openpyxl
 
 from db import (
+    normalize_nfc,
     normalize_text,
     find_or_create_customer,
     add_or_update_alias,
@@ -287,7 +288,7 @@ def read_rows_from_bytes(filename: str, data: bytes) -> tuple[list[list[str]], l
             empty_streak = 0
             has_data = False
             for row in ws.iter_rows(values_only=True):
-                cleaned = ["" if c is None else str(c).strip() for c in row]
+                cleaned = ["" if c is None else normalize_nfc(c) for c in row]
                 if any(cleaned):
                     has_data = True
                     empty_streak = 0
@@ -305,7 +306,7 @@ def read_rows_from_bytes(filename: str, data: bytes) -> tuple[list[list[str]], l
             rows = []
             for sheet in xl.sheet_names:
                 df = xl.parse(sheet, header=None, dtype=str).fillna("")
-                rows.extend(df.values.tolist())
+                rows.extend([[normalize_nfc(c) for c in r] for r in df.values.tolist()])
             return rows, list(xl.sheet_names)
         except Exception:
             # Fallback if bank exported an HTML table saved with .xls extension
@@ -313,8 +314,8 @@ def read_rows_from_bytes(filename: str, data: bytes) -> tuple[list[list[str]], l
             rows = []
             for df in tables:
                 df = df.fillna("").astype(str)
-                rows.append([str(c) for c in df.columns.tolist()])
-                rows.extend(df.values.tolist())
+                rows.append([normalize_nfc(c) for c in df.columns.tolist()])
+                rows.extend([[normalize_nfc(c) for c in r] for r in df.values.tolist()])
             return rows, ["HTMLTable"]
     else:
         text = None
@@ -330,7 +331,7 @@ def read_rows_from_bytes(filename: str, data: bytes) -> tuple[list[list[str]], l
         sample = "\n".join(text.splitlines()[:20])
         delim = ";" if sample.count(";") > sample.count(",") else ("\t" if sample.count("\t") > sample.count(",") else ",")
         reader = csv.reader(io.StringIO(text), delimiter=delim)
-        return [[c.strip() for c in row] for row in reader], ["CSV"]
+        return [[normalize_nfc(c) for c in row] for row in reader], ["CSV"]
 
 
 def _col_map(header: list[str]) -> dict[str, int]:
