@@ -10,7 +10,7 @@ sudo ss -tulpn | grep LISTEN
 ## B2. Kéo code về server
 ```bash
 cd /mnt/ssd500/tiko
-sudo git clone https://github.com/<ten-tai-khoan>/<ten-repo>.git hoadon-noibo
+sudo git clone https://github.com/bone7194-ai/Tikovia_hoadon.git hoadon-noibo
 cd /mnt/ssd500/tiko/hoadon-noibo
 ```
 
