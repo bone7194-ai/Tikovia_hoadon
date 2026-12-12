@@ -1,0 +1,1279 @@
+import base64
+import hmac
+import json
+import mimetypes
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+APP_VERSION = "2026-12-11-v27"
+
+from db import (
+    BASE_DIR,
+    init_db,
+    get_conn,
+    normalize_text,
+    classify_party_kind,
+    VALID_INVOICE_STATUS_SQL,
+    VALID_INV_I_STATUS_SQL,
+    get_company_identity,
+    set_company_identity,
+    find_or_create_customer,
+    add_or_update_alias,
+    list_available_years,
+    list_import_batches,
+    set_batches_ledger_status,
+    delete_import_batches,
+    create_db_backup,
+    list_db_backups,
+    restore_db_backup,
+    list_exclusion_rules,
+    add_exclusion_rule,
+    apply_exclusion_rules,
+    now_iso,
+)
+from parsers import import_parsed_data, read_rows_from_bytes, parse_rows_with_explicit_mapping, save_parsed_records
+from reconciler import (
+    resolve_bank_customers,
+    run_auto_reconcile,
+    get_suggestions_for_bank_tx,
+    manual_match,
+    assign_alias_from_reconciliation,
+)
+from ledger import get_customer_ledger_summary, get_customer_ledger_detail
+from exporter import (
+    export_excel_bytes,
+    export_customer_all_excel_bytes,
+    export_supplier_all_excel_bytes,
+    export_party_detail_excel_bytes,
+)
+
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+SAMPLE_FILE = os.path.join(BASE_DIR, "sample_data.csv")
+IN_DOCKER = os.environ.get("IN_DOCKER", "").strip().lower() in ("1", "true", "yes")
+AUTH_USER = os.environ.get("APP_USER", "").strip()
+AUTH_PASS = os.environ.get("APP_PASS", "").strip()
+AUTH_USERS_RAW = os.environ.get("APP_USERS", "").strip()
+
+
+def _load_auth_accounts() -> dict[str, str]:
+    """Build {username: password} map from APP_USER/APP_PASS and APP_USERS ('user1:pass1,user2:pass2')."""
+    accounts: dict[str, str] = {}
+    if AUTH_PASS:
+        accounts[AUTH_USER or "admin"] = AUTH_PASS
+    if AUTH_USERS_RAW:
+        for pair in AUTH_USERS_RAW.split(","):
+            pair = pair.strip()
+            if ":" in pair:
+                u, _, p = pair.partition(":")
+                u, p = u.strip(), p.strip()
+                if u and p:
+                    accounts[u] = p
+    return accounts
+
+
+AUTH_ACCOUNTS = _load_auth_accounts()
+
+
+class AppHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # Clean concise server logs
+        sys.stderr.write(f"[HTTP] {self.address_string()} - {format % args}\n")
+
+    def _check_auth(self, path: str) -> bool:
+        """Enforce HTTP Basic Auth when APP_PASS or APP_USERS is configured (always allows /api/health)."""
+        if not AUTH_ACCOUNTS or path == "/api/health":
+            return True
+        auth_hdr = self.headers.get("Authorization", "")
+        if auth_hdr.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8", errors="ignore")
+                user, _, pwd = decoded.partition(":")
+                expected_pwd = AUTH_ACCOUNTS.get(user)
+                if expected_pwd is not None and hmac.compare_digest(pwd, expected_pwd):
+                    return True
+            except Exception:
+                pass
+        body = b"Yeu cau dang nhap."
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Phan Mem Hoa Don & Cong No"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path == "/api/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            return
+        if not self._check_auth(path):
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _send_json(self, payload: dict | list, status: int = 200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, data: bytes, content_type: str, filename: str | None = None, status: int = 200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/health":
+            return self._send_json({"ok": True, "version": APP_VERSION})
+        if not self._check_auth(path):
+            return
+
+        try:
+            if path == "/api/dashboard":
+                return self._handle_dashboard(qs)
+            if path == "/api/settings":
+                with get_conn() as conn:
+                    tax_code, comp_name = get_company_identity(conn)
+                return self._send_json({"company_tax_code": tax_code, "company_name": comp_name})
+            if path == "/api/invoices":
+                return self._handle_list_invoices(qs)
+            if path.startswith("/api/invoices/") and path.endswith("/items"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[2].isdigit():
+                    inv_id = int(parts[2])
+                    with get_conn() as conn:
+                        rows = conn.execute(
+                            "SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY line_no ASC, id ASC",
+                            (inv_id,),
+                        ).fetchall()
+                    return self._send_json([dict(r) for r in rows])
+            if path == "/api/reconcile/matches":
+                return self._handle_list_matches(qs)
+            if path == "/api/bank/all":
+                return self._handle_list_all_bank(qs)
+            if path == "/api/bank/unmatched":
+                return self._handle_unmatched_bank(qs)
+            if path == "/api/bank/suggestions":
+                tx_id = int(qs.get("bank_tx_id", ["0"])[0])
+                tol = int(qs.get("tolerance", ["50000"])[0])
+                return self._send_json(get_suggestions_for_bank_tx(tx_id, tol))
+            if path == "/api/invoices/unmatched":
+                return self._handle_unmatched_invoices(qs)
+            if path == "/api/customers":
+                return self._handle_list_customers()
+            if path == "/api/aliases":
+                return self._handle_list_aliases()
+            if path == "/api/imports":
+                yr = qs.get("year", [""])[0]
+                return self._send_json(list_import_batches(year=yr))
+            if path == "/api/backups":
+                return self._send_json(list_db_backups())
+            if path == "/api/exclusions":
+                return self._send_json(list_exclusion_rules())
+            if path == "/api/ledger":
+                only_inv = qs.get("only_with_invoices", ["true"])[0].lower() != "false"
+                direction = qs.get("direction", ["sale"])[0]
+                yr = qs.get("year", [""])[0]
+                inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                d_from = qs.get("date_from", [""])[0]
+                d_to = qs.get("date_to", [""])[0]
+                return self._send_json(
+                    get_customer_ledger_summary(
+                        only_with_invoices=only_inv,
+                        direction=direction,
+                        year=yr,
+                        include_opening=inc_op,
+                        date_from=d_from,
+                        date_to=d_to,
+                    )
+                )
+            if path.startswith("/api/ledger/"):
+                cid = int(path.split("/")[-1])
+                direction = qs.get("direction", ["sale"])[0]
+                yr = qs.get("year", [""])[0]
+                inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                d_from = qs.get("date_from", [""])[0]
+                d_to = qs.get("date_to", [""])[0]
+                return self._send_json(
+                    get_customer_ledger_detail(
+                        cid,
+                        direction=direction,
+                        year=yr,
+                        include_opening=inc_op,
+                        date_from=d_from,
+                        date_to=d_to,
+                    )
+                )
+            if path == "/api/export/excel":
+                yr = qs.get("year", [""])[0].strip()
+                inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                data = export_excel_bytes(year=yr, include_opening=inc_op)
+                suffix = f"_{yr}" if (yr and yr.isdigit()) else ""
+                return self._send_bytes(
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=f"Bao_Cao_Doi_Chieu_Cong_No{suffix}.xlsx",
+                )
+            if path == "/api/export/customers-excel":
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                only_inv = qs.get("only_with_invoices", ["true"])[0].lower() != "false"
+                data, fname = export_customer_all_excel_bytes(
+                    year=yr,
+                    date_from=d_from,
+                    date_to=d_to,
+                    include_opening=inc_op,
+                    only_with_invoices=only_inv,
+                )
+                return self._send_bytes(
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=fname,
+                )
+            if path == "/api/export/suppliers-excel":
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                only_inv = qs.get("only_with_invoices", ["true"])[0].lower() != "false"
+                data = export_supplier_all_excel_bytes(
+                    year=yr,
+                    date_from=d_from,
+                    date_to=d_to,
+                    include_opening=inc_op,
+                    only_with_invoices=only_inv,
+                )
+                suffix = f"_{yr}" if (yr and yr.isdigit()) else ""
+                return self._send_bytes(
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=f"Cong_No_Nha_Cung_Cap_Toan_Bo{suffix}.xlsx",
+                )
+            if path.startswith("/api/export/party-excel/"):
+                cid = int(path.split("/")[-1])
+                direction = qs.get("direction", ["purchase"])[0].strip()
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                data, fname = export_party_detail_excel_bytes(
+                    customer_id=cid,
+                    direction=direction,
+                    year=yr,
+                    date_from=d_from,
+                    date_to=d_to,
+                    include_opening=inc_op,
+                )
+                return self._send_bytes(
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=fname,
+                )
+
+            # Static files
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            safe_path = os.path.normpath(os.path.join(STATIC_DIR, rel))
+            if not safe_path.startswith(STATIC_DIR) or not os.path.isfile(safe_path):
+                self._send_json({"error": "Not found"}, status=404)
+                return
+            ctype, _ = mimetypes.guess_type(safe_path)
+            with open(safe_path, "rb") as f:
+                self._send_bytes(f.read(), ctype or "application/octet-stream")
+        except Exception as e:
+            self._send_json({"error": str(e)}, status=500)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if not self._check_auth(path):
+            return
+
+        try:
+            if path == "/api/import":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                fname = urllib.parse.unquote(self.headers.get("X-Filename", "upload.csv"))
+                force_dir = self.headers.get("X-Force-Direction", "").strip()
+                lstatus = self.headers.get("X-Ledger-Status", "draft").strip() or "draft"
+                res = import_parsed_data(fname, raw, force_direction=force_dir or None, ledger_status=lstatus)
+                return self._send_json(res)
+
+            if path == "/api/import/mapped":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                fname = urllib.parse.unquote(self.headers.get("X-Filename", "upload.xlsx"))
+                doc_type = self.headers.get("X-Doc-Type", "invoice")
+                header_row = int(self.headers.get("X-Header-Row", "0"))
+                col_map = json.loads(urllib.parse.unquote(self.headers.get("X-Col-Map", "{}")))
+                lstatus = self.headers.get("X-Ledger-Status", "draft").strip() or "draft"
+                rows, _ = read_rows_from_bytes(fname, raw)
+                parsed = parse_rows_with_explicit_mapping(rows, doc_type, header_row, col_map)
+                force_dir = "purchase" if doc_type == "invoice_purchase" else ("sale" if doc_type == "invoice_sale" else None)
+                res = save_parsed_records(fname, parsed, import_mode="mapped", force_direction=force_dir, ledger_status=lstatus)
+                return self._send_json(res)
+
+            if path == "/api/settings":
+                body = self._read_json_body()
+                tax_code = str(body.get("company_tax_code", "")).strip()
+                comp_name = str(body.get("company_name", "")).strip()
+                if not tax_code:
+                    return self._send_json({"error": "Mã số thuế công ty không được trống"}, status=400)
+                set_company_identity(tax_code, comp_name)
+                return self._send_json({"ok": True, "company_tax_code": tax_code, "company_name": comp_name})
+
+            if path == "/api/imports/delete":
+                body = self._read_json_body()
+                batch_ids = [int(x) for x in body.get("batch_ids", [])]
+                res = delete_import_batches(batch_ids)
+                return self._send_json(res)
+
+            if path == "/api/imports/post":
+                body = self._read_json_body()
+                batch_ids = [int(x) for x in body.get("batch_ids", [])]
+                res = set_batches_ledger_status(batch_ids, "posted")
+                return self._send_json(res)
+
+            if path == "/api/imports/unpost":
+                body = self._read_json_body()
+                batch_ids = [int(x) for x in body.get("batch_ids", [])]
+                res = set_batches_ledger_status(batch_ids, "draft")
+                return self._send_json(res)
+
+            if path == "/api/load-sample":
+                if not os.path.isfile(SAMPLE_FILE):
+                    return self._send_json({"error": "Không tìm thấy sample_data.csv"}, status=404)
+                with open(SAMPLE_FILE, "rb") as f:
+                    imp = import_parsed_data("sample_data.csv", f.read(), import_mode="sample")
+                rec = run_auto_reconcile(tolerance=100, date_window_days=7)
+                return self._send_json({"import": imp, "reconcile": rec})
+
+            if path == "/api/shutdown":
+                if IN_DOCKER:
+                    return self._send_json({"error": "Shutdown disabled in Docker"}, status=403)
+                self._send_json({"ok": True, "version": APP_VERSION})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+
+            if path == "/api/backups/create":
+                created = create_db_backup("manual", force=True)
+                return self._send_json({"ok": bool(created), "filename": os.path.basename(created) if created else None})
+
+            if path == "/api/backups/restore":
+                body = self._read_json_body()
+                res = restore_db_backup(str(body.get("filename", "")))
+                return self._send_json(res)
+
+            if path == "/api/reset-all":
+                create_db_backup("pre_reset", force=True)
+                with get_conn() as conn:
+                    conn.executescript(
+                        """
+                        DELETE FROM reconciliations;
+                        DELETE FROM manual_payments;
+                        DELETE FROM customer_aliases;
+                        DELETE FROM invoices;
+                        DELETE FROM bank_transactions;
+                        DELETE FROM import_batches;
+                        DELETE FROM customers;
+                        """
+                    )
+                return self._send_json({"ok": True})
+
+            if path == "/api/reconcile/auto":
+                body = self._read_json_body()
+                tol = int(body.get("tolerance", 100))
+                days = int(body.get("date_window_days", 7))
+                scope = str(body.get("scope", "all") or "all")
+                yr = str(body.get("year", "") or "")
+                bids = [int(x) for x in body.get("batch_ids", [])] if body.get("batch_ids") else None
+                return self._send_json(
+                    run_auto_reconcile(
+                        tolerance=tol,
+                        date_window_days=days,
+                        scope=scope,
+                        year=yr,
+                        batch_ids=bids,
+                    )
+                )
+
+            if path == "/api/reconcile/manual":
+                body = self._read_json_body()
+                res = manual_match(
+                    bank_tx_id=int(body["bank_tx_id"]),
+                    invoice_ids=[int(x) for x in body.get("invoice_ids", [])],
+                    save_alias=bool(body.get("save_alias", False)),
+                    alias_note=str(body.get("alias_note", "")),
+                    customer_id=int(body["customer_id"]) if body.get("customer_id") else None,
+                )
+                return self._send_json(res)
+
+            if path == "/api/reconcile/save-alias":
+                body = self._read_json_body()
+                res = assign_alias_from_reconciliation(
+                    reconciliation_id=int(body["reconciliation_id"]),
+                    canonical_name=str(body.get("canonical_name", "")),
+                    customer_id=int(body["customer_id"]) if body.get("customer_id") else None,
+                    note=str(body.get("note", "")),
+                )
+                return self._send_json(res)
+
+            if path == "/api/bank/category":
+                body = self._read_json_body()
+                tx_id = int(body["bank_tx_id"])
+                category = body.get("tx_category")
+                note = body.get("note", "")
+                customer_id = body.get("customer_id")
+                save_alias = bool(body.get("save_alias", False))
+                with get_conn() as conn:
+                    tx = conn.execute("SELECT * FROM bank_transactions WHERE id = ?", (tx_id,)).fetchone()
+                    if not tx:
+                        return self._send_json({"error": "Không tìm thấy giao dịch"}, status=404)
+                    if category:
+                        conn.execute(
+                            "UPDATE bank_transactions SET tx_category = ?, note = ? WHERE id = ?",
+                            (category, note, tx_id),
+                        )
+                    elif not customer_id and "note" in body:
+                        conn.execute(
+                            "UPDATE bank_transactions SET note = ? WHERE id = ?",
+                            (note, tx_id),
+                        )
+                    if customer_id:
+                        cid = int(customer_id)
+                        conn.execute(
+                            "UPDATE bank_transactions SET customer_id = ?, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id = ?",
+                            (cid, note, note, tx_id),
+                        )
+                        if save_alias:
+                            sender = tx["extracted_sender"] or tx["raw_counterparty"] or ""
+                            add_or_update_alias(
+                                conn,
+                                customer_id=cid,
+                                alias_name=sender,
+                                bank_account=tx["counterparty_account"] or "",
+                                bank_name=tx["counterparty_bank"] or "",
+                                note=note or "Gán khách hàng từ giao dịch NH",
+                            )
+                            resolve_bank_customers(conn)
+                return self._send_json({"ok": True})
+
+            if path == "/api/bank/bulk-category":
+                body = self._read_json_body()
+                ids = [int(x) for x in body.get("bank_tx_ids", [])]
+                cat = body.get("tx_category", "ignored")
+                note = body.get("note", "")
+                if not ids:
+                    return self._send_json({"updated": 0})
+                ph = ",".join("?" for _ in ids)
+                with get_conn() as conn:
+                    cur = conn.execute(
+                        f"UPDATE bank_transactions SET tx_category = ?, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id IN ({ph})",
+                        [cat, note, note, *ids],
+                    )
+                return self._send_json({"updated": cur.rowcount})
+
+            if path == "/api/exclusions":
+                body = self._read_json_body()
+                res = add_exclusion_rule(
+                    rule_type=str(body.get("rule_type", "sender")),
+                    pattern=str(body.get("pattern", "")),
+                    note=str(body.get("note", "")),
+                )
+                return self._send_json(res)
+
+            if path == "/api/exclusions/apply":
+                with get_conn() as conn:
+                    cnt = apply_exclusion_rules(conn)
+                return self._send_json({"applied_count": cnt})
+
+            if path == "/api/customers":
+                body = self._read_json_body()
+                cname = (body.get("canonical_name") or "").strip()
+                if not cname:
+                    return self._send_json({"error": "Tên khách hàng không được trống"}, status=400)
+                with get_conn() as conn:
+                    cid = find_or_create_customer(
+                        conn,
+                        canonical_name=cname,
+                        tax_code=body.get("tax_code", ""),
+                        address=body.get("address", ""),
+                        note=body.get("note", ""),
+                        customer_type=body.get("customer_type", ""),
+                        party_role=body.get("party_role", "customer"),
+                    )
+                    if body.get("add_self_alias"):
+                        add_or_update_alias(conn, cid, alias_name=cname, note=body.get("note", ""))
+                return self._send_json({"customer_id": cid})
+
+            if path == "/api/customers/update":
+                body = self._read_json_body()
+                cid = int(body["customer_id"])
+                cname = (body.get("canonical_name") or "").strip()
+                if not cname:
+                    return self._send_json({"error": "Tên khách hàng không được trống"}, status=400)
+                with get_conn() as conn:
+                    conn.execute(
+                        """
+                        UPDATE customers
+                        SET canonical_name = ?, normalized_name = ?, customer_type = ?,
+                            party_role = COALESCE(?, party_role), tax_code = ?, note = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            cname,
+                            normalize_text(cname),
+                            body.get("customer_type", "HKD / Công ty"),
+                            body.get("party_role"),
+                            body.get("tax_code", ""),
+                            body.get("note", ""),
+                            cid,
+                        ),
+                    )
+                return self._send_json({"ok": True})
+
+            if path == "/api/ledger/note":
+                body = self._read_json_body()
+                etype = (body.get("entity_type") or "").strip().lower()
+                eid = int(body.get("entity_id") or 0)
+                note = (body.get("note") or "").strip()
+                table_map = {
+                    "customer": "customers",
+                    "invoice": "invoices",
+                    "bank": "bank_transactions",
+                    "manual": "manual_payments",
+                }
+                tbl = table_map.get(etype)
+                if not tbl or eid <= 0:
+                    return self._send_json({"error": "Thiếu loại đối tượng hoặc ID hợp lệ"}, status=400)
+                with get_conn() as conn:
+                    conn.execute(f"UPDATE {tbl} SET note = ? WHERE id = ?", (note, eid))
+                return self._send_json({"ok": True, "entity_type": etype, "entity_id": eid, "note": note})
+
+            if path == "/api/customers/bulk-delete":
+                body = self._read_json_body()
+                ids = [int(x) for x in body.get("customer_ids", [])]
+                if not ids:
+                    return self._send_json({"deleted": 0})
+                ph = ",".join("?" for _ in ids)
+                with get_conn() as conn:
+                    cur = conn.execute(f"DELETE FROM customers WHERE id IN ({ph})", ids)
+                return self._send_json({"deleted": cur.rowcount})
+
+            if path == "/api/aliases":
+                body = self._read_json_body()
+                cid = body.get("customer_id")
+                cname = (body.get("canonical_name") or "").strip()
+                ctype = (body.get("customer_type") or "").strip()
+                prole = (body.get("party_role") or "customer").strip()
+                with get_conn() as conn:
+                    if not cid:
+                        if not cname:
+                            return self._send_json({"error": "Cần chọn hoặc nhập tên Khách hàng / NCC chuẩn"}, status=400)
+                        cid = find_or_create_customer(conn, canonical_name=cname, customer_type=ctype, party_role=prole)
+                    elif ctype:
+                        conn.execute("UPDATE customers SET customer_type = ? WHERE id = ?", (ctype, int(cid)))
+
+                    raw_aliases = [x.strip() for x in str(body.get("alias_name", "")).splitlines() if x.strip()]
+                    if not raw_aliases:
+                        raw_aliases = [""]
+                    last_aid = None
+                    for al in raw_aliases:
+                        last_aid = add_or_update_alias(
+                            conn,
+                            customer_id=int(cid),
+                            alias_name=al,
+                            bank_account=body.get("bank_account", ""),
+                            bank_name=body.get("bank_name", ""),
+                            keyword=body.get("keyword", ""),
+                            note=body.get("note", ""),
+                        )
+                    resolved = resolve_bank_customers(conn)
+                return self._send_json({"alias_id": last_aid, "resolved_transactions": resolved})
+
+            if path == "/api/aliases/update":
+                body = self._read_json_body()
+                aid = int(body["alias_id"])
+                cid = int(body["customer_id"]) if body.get("customer_id") else None
+                cname = (body.get("canonical_name") or "").strip()
+                ctype = (body.get("customer_type") or "").strip()
+                alias_name = (body.get("alias_name") or "").strip()
+                with get_conn() as conn:
+                    if not cid and cname:
+                        cid = find_or_create_customer(conn, canonical_name=cname, customer_type=ctype)
+                    if cid and ctype:
+                        conn.execute("UPDATE customers SET customer_type = ? WHERE id = ?", (ctype, cid))
+                    if cid:
+                        conn.execute(
+                            """
+                            UPDATE customer_aliases
+                            SET customer_id = ?, alias_name = ?, normalized_alias = ?,
+                                bank_account = ?, bank_name = ?, keyword = ?, note = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                cid,
+                                alias_name,
+                                normalize_text(alias_name),
+                                (body.get("bank_account") or "").strip(),
+                                (body.get("bank_name") or "").strip(),
+                                (body.get("keyword") or "").strip(),
+                                (body.get("note") or "").strip(),
+                                aid,
+                            ),
+                        )
+                    resolved = resolve_bank_customers(conn)
+                return self._send_json({"ok": True, "resolved_transactions": resolved})
+
+            if path == "/api/aliases/bulk-delete":
+                body = self._read_json_body()
+                ids = [int(x) for x in body.get("alias_ids", [])]
+                if not ids:
+                    return self._send_json({"deleted": 0})
+                ph = ",".join("?" for _ in ids)
+                with get_conn() as conn:
+                    cur = conn.execute(f"DELETE FROM customer_aliases WHERE id IN ({ph})", ids)
+                return self._send_json({"deleted": cur.rowcount})
+
+            if path == "/api/load-customer-excel":
+                target = os.path.join(BASE_DIR, "DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx")
+                if not os.path.isfile(target):
+                    return self._send_json({"error": "Không tìm thấy file DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx"}, status=404)
+                with open(target, "rb") as f:
+                    imp = import_parsed_data("DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx", f.read(), import_mode="auto")
+                with get_conn() as conn:
+                    resolved = resolve_bank_customers(conn)
+                return self._send_json({"import": imp, "resolved_transactions": resolved})
+
+            if path == "/api/ledger/manual-payment":
+                body = self._read_json_body()
+                direction = "purchase" if body.get("direction") == "purchase" else "sale"
+                with get_conn() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO manual_payments (customer_id, direction, pay_date, amount, payment_type, note, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(body["customer_id"]),
+                            direction,
+                            body["pay_date"],
+                            int(body["amount"]),
+                            body.get("payment_type", "Tiền mặt"),
+                            body.get("note", ""),
+                            now_iso(),
+                        ),
+                    )
+                return self._send_json({"ok": True})
+
+            self._send_json({"error": "Endpoint not found"}, status=404)
+        except Exception as e:
+            self._send_json({"error": str(e)}, status=500)
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if not self._check_auth(path):
+            return
+        try:
+            if path.startswith("/api/reconcile/matches/"):
+                rec_id = int(path.split("/")[-1])
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM reconciliations WHERE id = ?", (rec_id,))
+                return self._send_json({"ok": True})
+
+            if path.startswith("/api/aliases/"):
+                aid = int(path.split("/")[-1])
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM customer_aliases WHERE id = ?", (aid,))
+                return self._send_json({"ok": True})
+
+            if path.startswith("/api/customers/"):
+                cid = int(path.split("/")[-1])
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+                return self._send_json({"ok": True})
+
+            if path.startswith("/api/exclusions/"):
+                eid = int(path.split("/")[-1])
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM exclusion_rules WHERE id = ?", (eid,))
+                return self._send_json({"ok": True})
+
+            if path.startswith("/api/ledger/manual-payment/"):
+                pid = int(path.split("/")[-1])
+                with get_conn() as conn:
+                    conn.execute("DELETE FROM manual_payments WHERE id = ?", (pid,))
+                return self._send_json({"ok": True})
+
+            self._send_json({"error": "Not found"}, status=404)
+        except Exception as e:
+            self._send_json({"error": str(e)}, status=500)
+
+    def _handle_dashboard(self, qs: dict | None = None):
+        yr = ((qs or {}).get("year", [""])[0] or "").strip()
+        has_y = bool(yr and yr.isdigit())
+        inc_op = ((qs or {}).get("include_opening", ["false"])[0] or "false").lower() == "true"
+        yi = "AND substr(invoice_date, 1, 4) = ?" if has_y else ""
+        yi_pref = "AND substr(i.invoice_date, 1, 4) = ?" if has_y else ""
+        yb = "AND substr(tx_date, 1, 4) = ?" if has_y else ""
+        yb_pref = "AND substr(b.tx_date, 1, 4) = ?" if has_y else ""
+        yp = (yr,) if has_y else ()
+
+        with get_conn() as conn:
+            comp_tax, comp_name = get_company_identity(conn)
+            avail_years = list_available_years(conn)
+            inv_total = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS amt FROM invoices WHERE COALESCE(direction, 'sale') = 'sale' AND {VALID_INVOICE_STATUS_SQL} {yi}",
+                yp,
+            ).fetchone()
+            inv_matched = conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT r.invoice_id) AS cnt
+                FROM reconciliations r
+                JOIN invoices i ON i.id = r.invoice_id
+                WHERE COALESCE(i.direction, 'sale') = 'sale' AND {VALID_INV_I_STATUS_SQL} {yi_pref}
+                """,
+                yp,
+            ).fetchone()
+            pur_inv_total = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS amt FROM invoices WHERE direction = 'purchase' AND {VALID_INVOICE_STATUS_SQL} {yi}",
+                yp,
+            ).fetchone()
+            pur_inv_matched = conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT r.invoice_id) AS cnt
+                FROM reconciliations r
+                JOIN invoices i ON i.id = r.invoice_id
+                WHERE i.direction = 'purchase' AND {VALID_INV_I_STATUS_SQL} {yi_pref}
+                """,
+                yp,
+            ).fetchone()
+            bank_inflow = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(credit_amount), 0) AS amt FROM bank_transactions WHERE tx_category = 'sale_inflow' AND credit_amount > 0 {yb}",
+                yp,
+            ).fetchone()
+            bank_cash = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(credit_amount), 0) AS amt FROM bank_transactions WHERE tx_category = 'cash_deposit' AND credit_amount > 0 {yb}",
+                yp,
+            ).fetchone()
+            bank_ignored = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(credit_amount), 0) AS amt FROM bank_transactions WHERE tx_category = 'ignored' AND credit_amount > 0 {yb}",
+                yp,
+            ).fetchone()
+            bank_unmatched = conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt, COALESCE(SUM(b.credit_amount), 0) AS amt
+                FROM bank_transactions b
+                LEFT JOIN (SELECT bank_tx_id, SUM(matched_amount) AS used FROM reconciliations GROUP BY bank_tx_id) r
+                  ON r.bank_tx_id = b.id
+                WHERE b.tx_category = 'sale_inflow' AND b.credit_amount > 0 AND COALESCE(r.used, 0) = 0 {yb_pref}
+                """,
+                yp,
+            ).fetchone()
+            debit_expense = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(debit_amount), 0) AS amt FROM bank_transactions WHERE tx_category = 'debit_expense' AND debit_amount > 0 {yb}",
+                yp,
+            ).fetchone()
+            debit_ignored = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(debit_amount), 0) AS amt FROM bank_transactions WHERE tx_category = 'debit_ignored' AND debit_amount > 0 {yb}",
+                yp,
+            ).fetchone()
+            debit_unmatched = conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt, COALESCE(SUM(b.debit_amount), 0) AS amt
+                FROM bank_transactions b
+                LEFT JOIN (SELECT bank_tx_id, SUM(matched_amount) AS used FROM reconciliations GROUP BY bank_tx_id) r
+                  ON r.bank_tx_id = b.id
+                WHERE b.tx_category = 'debit_expense' AND b.debit_amount > 0 AND COALESCE(r.used, 0) = 0 {yb_pref}
+                """,
+                yp,
+            ).fetchone()
+            needs_alias = conn.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM reconciliations r
+                JOIN invoices i ON i.id = r.invoice_id
+                WHERE r.confidence = 'needs_alias' {yi_pref}
+                """,
+                yp,
+            ).fetchone()
+            draft_batches = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM import_batches WHERE COALESCE(ledger_status, 'posted') = 'draft'"
+            ).fetchone()
+            draft_invs = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM invoices WHERE COALESCE(ledger_status, 'posted') = 'draft' {yi}",
+                yp,
+            ).fetchone()
+            draft_bank = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM bank_transactions WHERE COALESCE(ledger_status, 'posted') = 'draft' {yb}",
+                yp,
+            ).fetchone()
+            alias_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM customer_aliases").fetchone()
+            cust_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
+
+        ledger_ar = get_customer_ledger_summary(only_with_invoices=True, direction="sale", year=yr, include_opening=inc_op)
+        total_debt = sum(max(0, c["balance"]) for c in ledger_ar)
+        debtors_count = sum(1 for c in ledger_ar if c["balance"] > 0)
+
+        ledger_ap = get_customer_ledger_summary(only_with_invoices=True, direction="purchase", year=yr, include_opening=inc_op)
+        total_ap_debt = sum(max(0, c["balance"]) for c in ledger_ap)
+        suppliers_debt_count = sum(1 for c in ledger_ap if c["balance"] > 0)
+
+        self._send_json(
+            {
+                "app_version": APP_VERSION,
+                "active_year": yr,
+                "available_years": avail_years,
+                "company_tax_code": comp_tax,
+                "company_name": comp_name,
+                "ar_ledger_count": len(ledger_ar),
+                "ap_ledger_count": len(ledger_ap),
+                "draft_batches_count": draft_batches["cnt"],
+                "draft_invoices_count": draft_invs["cnt"],
+                "draft_bank_count": draft_bank["cnt"],
+                "invoices_count": inv_total["cnt"],
+                "invoices_amount": inv_total["amt"],
+                "invoices_matched_count": inv_matched["cnt"],
+                "invoices_unmatched_count": inv_total["cnt"] - inv_matched["cnt"],
+                "purchase_invoices_count": pur_inv_total["cnt"],
+                "purchase_invoices_amount": pur_inv_total["amt"],
+                "purchase_invoices_matched_count": pur_inv_matched["cnt"],
+                "purchase_invoices_unmatched_count": pur_inv_total["cnt"] - pur_inv_matched["cnt"],
+                "bank_inflow_count": bank_inflow["cnt"],
+                "bank_inflow_amount": bank_inflow["amt"],
+                "bank_cash_count": bank_cash["cnt"],
+                "bank_cash_amount": bank_cash["amt"],
+                "bank_ignored_count": bank_ignored["cnt"],
+                "bank_ignored_amount": bank_ignored["amt"],
+                "bank_unmatched_count": bank_unmatched["cnt"],
+                "bank_unmatched_amount": bank_unmatched["amt"],
+                "debit_expense_count": debit_expense["cnt"],
+                "debit_expense_amount": debit_expense["amt"],
+                "debit_ignored_count": debit_ignored["cnt"],
+                "debit_ignored_amount": debit_ignored["amt"],
+                "debit_unmatched_count": debit_unmatched["cnt"],
+                "debit_unmatched_amount": debit_unmatched["amt"],
+                "needs_alias_count": needs_alias["cnt"],
+                "aliases_count": alias_cnt["cnt"],
+                "customers_count": cust_cnt["cnt"],
+                "total_ar_balance": total_debt,
+                "debtors_count": debtors_count,
+                "total_ap_balance": total_ap_debt,
+                "suppliers_debt_count": suppliers_debt_count,
+            }
+        )
+
+    def _handle_list_invoices(self, qs: dict):
+        dir_filter = (qs.get("direction", [""])[0] or "").strip()
+        yr = (qs.get("year", [""])[0] or "").strip()
+        lstatus = (qs.get("ledger_status", [""])[0] or "").strip()
+        batch_id = (qs.get("batch_id", [""])[0] or "").strip()
+        clauses = []
+        params: list = []
+        if dir_filter in ("sale", "purchase"):
+            clauses.append("COALESCE(i.direction, 'sale') = ?")
+            params.append(dir_filter)
+        if yr and yr.isdigit():
+            clauses.append("substr(i.invoice_date, 1, 4) = ?")
+            params.append(yr)
+        if lstatus in ("draft", "posted"):
+            clauses.append("COALESCE(i.ledger_status, 'posted') = ?")
+            params.append(lstatus)
+        if batch_id and batch_id.isdigit():
+            clauses.append("i.import_batch_id = ?")
+            params.append(int(batch_id))
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT i.*, COALESCE(r.settled, 0) AS settled_amount,
+                       COALESCE(it.item_count, 0) AS item_count,
+                       COALESCE(it.items_summary, '') AS items_summary,
+                       c.canonical_name,
+                       GROUP_CONCAT(b.tx_no, ', ') AS matched_tx_nos,
+                       GROUP_CONCAT(b.tx_date, ', ') AS matched_tx_dates,
+                       GROUP_CONCAT(COALESCE(NULLIF(b.extracted_sender, ''), b.raw_counterparty), ' | ') AS matched_bank_senders
+                FROM invoices i
+                LEFT JOIN (
+                    SELECT invoice_id, SUM(matched_amount + ABS(diff_amount)) AS settled
+                    FROM reconciliations
+                    GROUP BY invoice_id
+                ) r ON r.invoice_id = i.id
+                LEFT JOIN (
+                    SELECT invoice_id, COUNT(*) AS item_count, GROUP_CONCAT(item_name, ' | ') AS items_summary
+                    FROM invoice_items
+                    GROUP BY invoice_id
+                ) it ON it.invoice_id = i.id
+                LEFT JOIN customers c ON c.id = i.customer_id
+                LEFT JOIN reconciliations rec ON rec.invoice_id = i.id
+                LEFT JOIN bank_transactions b ON b.id = rec.bank_tx_id
+                {where_sql}
+                GROUP BY i.id
+                ORDER BY COALESCE(i.direction, 'sale') ASC, i.invoice_date DESC, CAST(i.invoice_no AS INTEGER) DESC, i.id DESC
+                """,
+                params,
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            idir = d.get("direction") or "sale"
+            is_pur = idir == "purchase"
+            pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or ""
+            ptax = (d.get("seller_tax_code") if is_pur else d.get("buyer_tax_code")) or ""
+            d["direction"] = idir
+            d["party_name"] = pname
+            d["party_tax"] = ptax
+            d["party_kind"] = classify_party_kind(pname, ptax, direction=idir)
+            st_low = (d.get("status") or "").lower()
+            tot = d.get("total_amount") or 0
+            settled = d.get("settled_amount") or 0
+            if "hủy" in st_low or "huy" in st_low:
+                d["usage_status"] = "cancelled"
+            elif "bị thay thế" in st_low or "bi thay the" in st_low:
+                d["usage_status"] = "replaced"
+            elif ("điều chỉnh" in st_low or "dieu chinh" in st_low) and "bị điều chỉnh" not in st_low and tot <= 0:
+                d["usage_status"] = "adjusted"
+            elif tot > 0 and settled >= tot - 100:
+                d["usage_status"] = "used"
+            elif settled > 0:
+                d["usage_status"] = "partial"
+            elif tot <= 0:
+                d["usage_status"] = "adjusted"
+            else:
+                d["usage_status"] = "unused"
+            d["remaining_amount"] = 0 if d["usage_status"] in ("cancelled", "replaced", "adjusted") else max(0, tot - settled)
+            out.append(d)
+        self._send_json(out)
+
+    def _handle_list_matches(self, qs: dict | None = None):
+        yr = ((qs or {}).get("year", [""])[0] or "").strip()
+        lstatus = ((qs or {}).get("ledger_status", [""])[0] or "").strip()
+        batch_id = ((qs or {}).get("batch_id", [""])[0] or "").strip()
+        clauses = []
+        params: list = []
+        if yr and yr.isdigit():
+            clauses.append("(substr(i.invoice_date, 1, 4) = ? OR substr(b.tx_date, 1, 4) = ?)")
+            params.extend([yr, yr])
+        if lstatus in ("draft", "posted"):
+            clauses.append("(COALESCE(i.ledger_status, 'posted') = ? OR COALESCE(b.ledger_status, 'posted') = ?)")
+            params.extend([lstatus, lstatus])
+        if batch_id and batch_id.isdigit():
+            clauses.append("(i.import_batch_id = ? OR b.import_batch_id = ?)")
+            params.extend([int(batch_id), int(batch_id)])
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT r.*,
+                       b.tx_datetime, b.tx_no, b.credit_amount, b.debit_amount, b.extracted_sender,
+                       b.raw_counterparty, b.counterparty_account, b.counterparty_bank, b.details,
+                       COALESCE(b.ledger_status, 'posted') AS bank_ledger_status,
+                       COALESCE(i.ledger_status, 'posted') AS inv_ledger_status,
+                       COALESCE(i.direction, 'sale') AS inv_direction,
+                       i.series, i.invoice_no, i.invoice_date,
+                       i.buyer_name, i.buyer_tax_code, i.seller_name, i.seller_tax_code, i.total_amount,
+                       c.canonical_name, COALESCE(i.customer_id, b.customer_id) AS resolved_customer_id
+                FROM reconciliations r
+                JOIN bank_transactions b ON b.id = r.bank_tx_id
+                JOIN invoices i ON i.id = r.invoice_id
+                LEFT JOIN customers c ON c.id = COALESCE(i.customer_id, b.customer_id)
+                {where_sql}
+                ORDER BY CASE WHEN r.confidence = 'needs_alias' THEN 0 ELSE 1 END, b.tx_datetime ASC
+                """,
+                params,
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            idir = d["inv_direction"]
+            is_pur = idir == "purchase"
+            pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or ""
+            ptax = (d.get("seller_tax_code") if is_pur else d.get("buyer_tax_code")) or ""
+            d["party_kind"] = classify_party_kind(pname, ptax, direction=idir)
+            d["party_name"] = pname
+            d["ledger_status"] = "draft" if (d["inv_ledger_status"] == "draft" or d["bank_ledger_status"] == "draft") else "posted"
+            out.append(d)
+        self._send_json(out)
+
+    def _handle_unmatched_bank(self, qs: dict | None = None):
+        mode = (qs or {}).get("mode", ["sale"])[0]
+        yr = ((qs or {}).get("year", [""])[0] or "").strip()
+        lstatus = ((qs or {}).get("ledger_status", [""])[0] or "").strip()
+        batch_id = ((qs or {}).get("batch_id", [""])[0] or "").strip()
+
+        if mode == "purchase":
+            clauses = ["b.debit_amount > 0", "COALESCE(r.used, 0) = 0"]
+            order_clause = "ORDER BY CASE b.tx_category WHEN 'debit_expense' THEN 0 ELSE 1 END, b.tx_datetime ASC"
+        elif mode == "all":
+            clauses = ["(b.credit_amount > 0 OR b.debit_amount > 0)", "COALESCE(r.used, 0) = 0"]
+            order_clause = "ORDER BY b.tx_datetime ASC"
+        else:
+            clauses = ["b.debit_amount = 0", "b.credit_amount > 0", "COALESCE(r.used, 0) = 0"]
+            order_clause = "ORDER BY CASE b.tx_category WHEN 'sale_inflow' THEN 0 WHEN 'cash_deposit' THEN 1 ELSE 2 END, b.tx_datetime ASC"
+
+        params: list = []
+        if yr and yr.isdigit():
+            clauses.append("substr(b.tx_date, 1, 4) = ?")
+            params.append(yr)
+        if lstatus in ("draft", "posted"):
+            clauses.append("COALESCE(b.ledger_status, 'posted') = ?")
+            params.append(lstatus)
+        if batch_id and batch_id.isdigit():
+            clauses.append("b.import_batch_id = ?")
+            params.append(int(batch_id))
+
+        where_clause = "WHERE " + " AND ".join(clauses)
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT b.*, c.canonical_name
+                FROM bank_transactions b
+                LEFT JOIN (
+                    SELECT bank_tx_id, SUM(matched_amount) AS used
+                    FROM reconciliations
+                    GROUP BY bank_tx_id
+                ) r ON r.bank_tx_id = b.id
+                LEFT JOIN customers c ON c.id = b.customer_id
+                {where_clause}
+                {order_clause}
+                """,
+                params,
+            ).fetchall()
+        self._send_json([dict(r) for r in rows])
+
+    def _handle_unmatched_invoices(self, qs: dict | None = None):
+        yr = ((qs or {}).get("year", [""])[0] or "").strip()
+        lstatus = ((qs or {}).get("ledger_status", [""])[0] or "").strip()
+        batch_id = ((qs or {}).get("batch_id", [""])[0] or "").strip()
+        clauses = [
+            "i.total_amount > 0",
+            "i.total_amount - COALESCE(r.settled, 0) > 0",
+            VALID_INV_I_STATUS_SQL,
+        ]
+        params: list = []
+        if yr and yr.isdigit():
+            clauses.append("substr(i.invoice_date, 1, 4) = ?")
+            params.append(yr)
+        if lstatus in ("draft", "posted"):
+            clauses.append("COALESCE(i.ledger_status, 'posted') = ?")
+            params.append(lstatus)
+        if batch_id and batch_id.isdigit():
+            clauses.append("i.import_batch_id = ?")
+            params.append(int(batch_id))
+        where_sql = "WHERE " + " AND ".join(clauses)
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT i.*, COALESCE(r.settled, 0) AS settled_amount,
+                       c.canonical_name
+                FROM invoices i
+                LEFT JOIN (
+                    SELECT invoice_id, SUM(matched_amount + ABS(diff_amount)) AS settled
+                    FROM reconciliations
+                    GROUP BY invoice_id
+                ) r ON r.invoice_id = i.id
+                LEFT JOIN customers c ON c.id = i.customer_id
+                {where_sql}
+                ORDER BY i.invoice_date ASC, i.series ASC, CAST(i.invoice_no AS INTEGER) ASC
+                """,
+                params,
+            ).fetchall()
+        self._send_json([dict(r) for r in rows])
+
+    def _handle_list_all_bank(self, qs: dict | None = None):
+        yr = ((qs or {}).get("year", [""])[0] or "").strip()
+        lstatus = ((qs or {}).get("ledger_status", [""])[0] or "").strip()
+        clauses = []
+        params: list = []
+        if yr and yr.isdigit():
+            clauses.append("substr(b.tx_date, 1, 4) = ?")
+            params.append(yr)
+        if lstatus in ("draft", "posted"):
+            clauses.append("COALESCE(b.ledger_status, 'posted') = ?")
+            params.append(lstatus)
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT b.*,
+                       c.canonical_name,
+                       COALESCE(c.party_role, '') AS party_role,
+                       COALESCE(SUM(r.matched_amount), 0) AS matched_amount,
+                       GROUP_CONCAT(DISTINCT (i.series || '-' || i.invoice_no)) AS matched_invoices,
+                       GROUP_CONCAT(DISTINCT r.id) AS reconciliation_ids
+                FROM bank_transactions b
+                LEFT JOIN customers c ON c.id = b.customer_id
+                LEFT JOIN reconciliations r ON r.bank_tx_id = b.id
+                LEFT JOIN invoices i ON i.id = r.invoice_id
+                {where_sql}
+                GROUP BY b.id
+                ORDER BY b.tx_datetime DESC, b.id DESC
+                """,
+                params,
+            ).fetchall()
+        self._send_json([dict(r) for r in rows])
+
+    def _handle_list_customers(self):
+        with get_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.*,
+                       (SELECT COUNT(*) FROM customer_aliases a WHERE a.customer_id = c.id) AS alias_count,
+                       (SELECT COUNT(*) FROM invoices i WHERE i.customer_id = c.id) AS invoice_count
+                FROM customers c
+                ORDER BY c.canonical_name ASC
+                """
+            ).fetchall()
+        self._send_json([dict(r) for r in rows])
+
+    def _handle_list_aliases(self):
+        with get_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.*, c.canonical_name, c.tax_code,
+                       COALESCE(c.customer_type, 'HKD / Công ty') AS customer_type,
+                       COALESCE(c.party_role, 'customer') AS party_role
+                FROM customer_aliases a
+                JOIN customers c ON c.id = a.customer_id
+                ORDER BY party_role ASC, c.customer_type ASC, c.canonical_name ASC, a.id DESC
+                """
+            ).fetchall()
+        self._send_json([dict(r) for r in rows])
+
+
+class ExclusiveHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = IN_DOCKER
+
+    def server_bind(self):
+        if sys.platform == "win32" and not IN_DOCKER and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def _get_running_server_version(url: str) -> tuple[bool, str]:
+    try:
+        with urllib.request.urlopen(f"{url}/api/dashboard", timeout=1.0) as r:
+            if r.status == 200:
+                data = json.loads(r.read().decode("utf-8"))
+                return True, str(data.get("app_version") or "")
+    except Exception:
+        pass
+    return False, ""
+
+
+def _shutdown_old_server(url: str):
+    try:
+        req = urllib.request.Request(f"{url}/api/shutdown", data=b"{}", method="POST")
+        urllib.request.urlopen(req, timeout=1.5).read()
+    except Exception:
+        pass
+
+
+def _open_browser(url: str):
+    if sys.platform == "win32":
+        try:
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        webbrowser.open_new_tab(url)
+    except Exception:
+        pass
+
+
+def main():
+    init_db()
+    host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
+    base_port = int(os.environ.get("PORT", "8765"))
+    default_url = f"http://127.0.0.1:{base_port}"
+
+    if not IN_DOCKER:
+        running, remote_ver = _get_running_server_version(default_url)
+        if running:
+            if remote_ver == APP_VERSION:
+                print(f"Phần mềm đang chạy sẵn (phiên bản {APP_VERSION}) tại: {default_url}")
+                if "--no-browser" not in sys.argv:
+                    _open_browser(default_url)
+                return
+            else:
+                print(f"Phát hiện phiên bản cũ ({remote_ver or 'legacy'}) đang chạy, đang cập nhật sang {APP_VERSION}...")
+                _shutdown_old_server(default_url)
+                for _ in range(10):
+                    time.sleep(0.25)
+                    still_up, _ = _get_running_server_version(default_url)
+                    if not still_up:
+                        break
+
+    server = None
+    port = base_port
+    candidates = [base_port] if IN_DOCKER else list(range(base_port, base_port + 10))
+    for candidate in candidates:
+        try:
+            server = ExclusiveHTTPServer((host, candidate), AppHandler)
+            port = candidate
+            break
+        except OSError:
+            continue
+
+    if server is None:
+        print(f"Không thể mở cổng {base_port}. Vui lòng đóng bớt ứng dụng đang chiếm cổng.")
+        return
+
+    url = f"http://{host}:{port}"
+    print(f"Phần mềm Đối chiếu Hóa đơn & Công nợ ({APP_VERSION}) đang chạy tại: {url}")
+    if AUTH_ACCOUNTS:
+        print(f"Bảo mật đăng nhập: ĐANG BẬT (tài khoản: {', '.join(AUTH_ACCOUNTS.keys())})")
+    if not IN_DOCKER:
+        print(f"Nếu trình duyệt không tự mở, hãy mở Chrome/Edge và vào: {url}")
+        print("(Giữ cửa sổ này mở trong suốt lúc sử dụng phần mềm)")
+
+    if not IN_DOCKER and "--no-browser" not in sys.argv:
+        threading.Timer(0.6, _open_browser, args=(url,)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nĐã tắt server.")
+
+
+if __name__ == "__main__":
+    main()

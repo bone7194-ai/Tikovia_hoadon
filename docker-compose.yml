@@ -1,0 +1,22 @@
+services:
+  hoadon:
+    build: .
+    container_name: tiko-hoadon
+    restart: always
+    ports:
+      - "${APP_PORT:-6000}:8765"
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - IN_DOCKER=1
+      - HOST=0.0.0.0
+      - PORT=8765
+      - APP_USER=${APP_USER:-admin}
+      - APP_PASS=${APP_PASS:-}
+      - APP_USERS=${APP_USERS:-}
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,24 @@
+# Dữ liệu SQLite & sao lưu nội bộ (TUYỆT ĐỐI KHÔNG PUSH LÊN GITHUB)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Biến môi trường chứa mật khẩu
+.env
+
+# File hóa đơn / sao kê ngân hàng thật (không đưa lên Git)
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+
+# Python cache, IDE & Agent files
+.agent/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.DS_Store
+Thumbs.db

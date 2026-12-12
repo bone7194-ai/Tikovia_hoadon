@@ -1,0 +1,940 @@
+import os
+import sqlite3
+import unicodedata
+import re
+from contextlib import contextmanager
+from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+DB_PATH = os.path.join(DATA_DIR, "reconcile.db")
+
+
+def normalize_text(text: str | None) -> str:
+    """Normalize Vietnamese text to uppercase ASCII without diacritics or extra spaces."""
+    if not text:
+        return ""
+    s = str(text).strip()
+    s = s.replace("đ", "d").replace("Đ", "D")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = s.upper()
+    s = re.sub(r"[^A-Z0-9\s]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def core_business_name(text: str | None) -> str:
+    """Strip common Vietnamese business prefixes for looser name comparison."""
+    s = normalize_text(text)
+    prefixes = [
+        "VND TGTT ",
+        "VND HKD HKD ",
+        "VND HKD ",
+        "CHI NHANH ",
+        "CN ",
+        "HO KINH DOANH ",
+        "HKD ",
+        "CONG TY TNHH THUONG MAI VA DICH VU ",
+        "CONG TY TNHH TM VA DV ",
+        "CONG TY TNHH DICH VU AN UONG ",
+        "CONG TY TNHH ",
+        "CTY TNHH ",
+        "CT TNHH ",
+        "CONG TY CO PHAN ",
+        "CONG TY CP ",
+        "CTY CP ",
+        "CT CP ",
+        "CTCP ",
+        "CTY ",
+        "DOANH NGHIEP TU NHAN ",
+        "DNTN ",
+        "CO SO SAN XUAT ",
+        "CO SO ",
+    ]
+    changed = True
+    while changed:
+        changed = False
+        for p in prefixes:
+            if s.startswith(p):
+                s = s[len(p):].strip()
+                changed = True
+    for old_sfx, new_sfx in (
+        (" TAI DN", " TAI DA NANG"),
+        (" TAI TP HCM", " TAI HO CHI MINH"),
+        (" TAI HCM", " TAI HO CHI MINH"),
+        (" TAI HN", " TAI HA NOI"),
+    ):
+        if s.endswith(old_sfx):
+            s = s[: -len(old_sfx)] + new_sfx
+    return s
+
+
+def classify_party_kind(name: str | None, tax_code: str | None = "", direction: str = "sale") -> str:
+    """Classify an invoice counterparty as Công ty, Hộ kinh doanh, Cá nhân, or Khách lẻ."""
+    raw = (name or "").strip()
+    if not raw:
+        return "Khách lẻ"
+    norm = normalize_text(raw)
+    if any(k in norm for k in ("HO KINH DOANH", "HKD")):
+        return "Hộ kinh doanh"
+    if any(k in norm for k in ("CONG TY", "CTY", "TNHH", "CO PHAN", "DNTN", "CHI NHANH", "DOANH NGHIEP", "TRUNG TAM", "TRUONG")):
+        return "Công ty"
+    if direction == "purchase":
+        return "Nhà cung cấp"
+    return "Cá nhân"
+
+
+def now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+VALID_INVOICE_STATUS_SQL = (
+    "LOWER(COALESCE(status, '')) NOT LIKE '%hủy%' "
+    "AND LOWER(COALESCE(status, '')) NOT LIKE '%huy%' "
+    "AND LOWER(COALESCE(status, '')) NOT LIKE '%bị thay thế%' "
+    "AND LOWER(COALESCE(status, '')) NOT LIKE '%bi thay the%'"
+)
+
+VALID_INV_I_STATUS_SQL = (
+    "LOWER(COALESCE(i.status, '')) NOT LIKE '%hủy%' "
+    "AND LOWER(COALESCE(i.status, '')) NOT LIKE '%huy%' "
+    "AND LOWER(COALESCE(i.status, '')) NOT LIKE '%bị thay thế%' "
+    "AND LOWER(COALESCE(i.status, '')) NOT LIKE '%bi thay the%'"
+)
+
+
+def is_excluded_invoice_status(status: str | None) -> bool:
+    """Return True if invoice is cancelled (hủy) or superseded (bị thay thế) and must be excluded from ledgers/matching."""
+    s = (status or "").lower()
+    return (
+        "hủy" in s
+        or "huy" in s
+        or "bị thay thế" in s
+        or "bi thay the" in s
+    )
+
+
+def _get_backup_dir() -> str:
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    return os.path.join(db_dir, "backups")
+
+
+def _db_has_user_data(db_path: str) -> bool:
+    if not os.path.isfile(db_path) or os.path.getsize(db_path) == 0:
+        return False
+    try:
+        with sqlite3.connect(db_path) as conn:
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            for t in ("invoices", "bank_transactions", "customers", "customer_aliases", "manual_payments"):
+                if t in tbls:
+                    cnt = conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                    if cnt > 0:
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def create_db_backup(reason: str = "auto", max_keep: int = 30, force: bool = False) -> str | None:
+    """Create a safe online SQLite backup in <db_dir>/backups/ before startup, migration, or deletion."""
+    if not os.path.isfile(DB_PATH) or os.path.getsize(DB_PATH) == 0:
+        return None
+    if not force and not _db_has_user_data(DB_PATH):
+        return None
+
+    bdir = _get_backup_dir()
+    os.makedirs(bdir, exist_ok=True)
+    safe_reason = re.sub(r"[^a-zA-Z0-9_\-]", "_", reason or "auto")
+
+    # Throttle repeated 'pre_init' / 'auto' backups within 60 seconds
+    if not force:
+        existing = sorted(
+            [f for f in os.listdir(bdir) if f.endswith(f"_{safe_reason}.db")],
+            reverse=True,
+        )
+        if existing:
+            newest_path = os.path.join(bdir, existing[0])
+            try:
+                if (datetime.now().timestamp() - os.path.getmtime(newest_path)) < 60:
+                    return None
+            except OSError:
+                pass
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"reconcile_{ts}_{safe_reason}.db"
+    dst_path = os.path.join(bdir, fname)
+    idx = 1
+    while os.path.exists(dst_path):
+        fname = f"reconcile_{ts}_{idx}_{safe_reason}.db"
+        dst_path = os.path.join(bdir, fname)
+        idx += 1
+
+    try:
+        with sqlite3.connect(DB_PATH, timeout=30.0) as src, sqlite3.connect(dst_path, timeout=30.0) as dst:
+            src.backup(dst)
+    except Exception:
+        if os.path.exists(dst_path):
+            try:
+                os.remove(dst_path)
+            except OSError:
+                pass
+        return None
+
+    # Prune oldest backups beyond max_keep
+    try:
+        all_files = sorted(
+            [os.path.join(bdir, f) for f in os.listdir(bdir) if f.endswith(".db")],
+            key=lambda p: os.path.getmtime(p),
+            reverse=True,
+        )
+        for old_p in all_files[max_keep:]:
+            os.remove(old_p)
+    except OSError:
+        pass
+
+    return dst_path
+
+
+def list_db_backups() -> list[dict]:
+    bdir = _get_backup_dir()
+    if not os.path.isdir(bdir):
+        return []
+    out = []
+    for fname in sorted(os.listdir(bdir), reverse=True):
+        if not fname.endswith(".db"):
+            continue
+        fpath = os.path.join(bdir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        st = os.stat(fpath)
+        m = re.match(r"^reconcile_\d{8}_\d{6}(?:_\d+)?_(.+)\.db$", fname)
+        reason = m.group(1) if m else "auto"
+        out.append(
+            {
+                "filename": fname,
+                "reason": reason,
+                "size_kb": round(st.st_size / 1024, 1),
+                "created_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        )
+    return out
+
+
+def restore_db_backup(filename: str) -> dict:
+    bdir = _get_backup_dir()
+    safe_name = os.path.basename(filename or "")
+    src_path = os.path.join(bdir, safe_name)
+    if not safe_name.endswith(".db") or not os.path.isfile(src_path):
+        raise ValueError("Không tìm thấy file sao lưu.")
+    # Save a backup of current state before overwriting
+    create_db_backup("pre_restore", force=True)
+    with sqlite3.connect(src_path, timeout=30.0) as src, sqlite3.connect(DB_PATH, timeout=30.0) as dst:
+        src.backup(dst)
+    init_db()
+    with get_conn() as conn:
+        inv_cnt = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+        bank_cnt = conn.execute("SELECT COUNT(*) FROM bank_transactions").fetchone()[0]
+        rec_cnt = conn.execute("SELECT COUNT(*) FROM reconciliations").fetchone()[0]
+    return {"restored": safe_name, "invoices": inv_cnt, "bank": bank_cnt, "reconciliations": rec_cnt}
+
+
+def init_db():
+    data_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    os.makedirs(data_dir, exist_ok=True)
+    create_db_backup("pre_init")
+    with sqlite3.connect(DB_PATH, timeout=30.0) as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS customers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                canonical_name TEXT NOT NULL,
+                normalized_name TEXT NOT NULL,
+                customer_type TEXT DEFAULT 'HKD / Công ty',
+                party_role TEXT DEFAULT 'customer',
+                tax_code TEXT DEFAULT '',
+                address TEXT DEFAULT '',
+                phone TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_customers_tax_nonempty
+            ON customers(tax_code) WHERE tax_code != '';
+
+            CREATE INDEX IF NOT EXISTS idx_customers_norm
+            ON customers(normalized_name);
+
+            CREATE TABLE IF NOT EXISTS customer_aliases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+                alias_name TEXT DEFAULT '',
+                normalized_alias TEXT DEFAULT '',
+                bank_account TEXT DEFAULT '',
+                bank_name TEXT DEFAULT '',
+                keyword TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_alias_norm ON customer_aliases(normalized_alias);
+            CREATE INDEX IF NOT EXISTS idx_alias_acc ON customer_aliases(bank_account);
+
+            CREATE TABLE IF NOT EXISTS import_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                import_mode TEXT NOT NULL DEFAULT 'auto',
+                invoices_count INTEGER NOT NULL DEFAULT 0,
+                bank_count INTEGER NOT NULL DEFAULT 0,
+                date_range_info TEXT DEFAULT '',
+                data_year TEXT DEFAULT '',
+                ledger_status TEXT NOT NULL DEFAULT 'draft',
+                posted_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS invoices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                direction TEXT NOT NULL DEFAULT 'sale',
+                series TEXT NOT NULL,
+                invoice_no TEXT NOT NULL,
+                invoice_date TEXT NOT NULL,
+                seller_tax_code TEXT DEFAULT '',
+                seller_name TEXT DEFAULT '',
+                buyer_tax_code TEXT DEFAULT '',
+                buyer_name TEXT DEFAULT '',
+                buyer_address TEXT DEFAULT '',
+                buyer_cccd TEXT DEFAULT '',
+                amount_before_tax INTEGER NOT NULL DEFAULT 0,
+                tax_amount INTEGER NOT NULL DEFAULT 0,
+                discount_amount INTEGER NOT NULL DEFAULT 0,
+                total_amount INTEGER NOT NULL DEFAULT 0,
+                status TEXT DEFAULT '',
+                check_result TEXT DEFAULT '',
+                customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+                note TEXT DEFAULT '',
+                source_file TEXT DEFAULT '',
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE CASCADE,
+                ledger_status TEXT NOT NULL DEFAULT 'draft',
+                created_at TEXT NOT NULL,
+                UNIQUE(direction, series, invoice_no, seller_tax_code)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_invoices_date ON invoices(invoice_date);
+            CREATE INDEX IF NOT EXISTS idx_invoices_cust ON invoices(customer_id);
+
+            CREATE TABLE IF NOT EXISTS bank_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tx_no TEXT NOT NULL UNIQUE,
+                tx_datetime TEXT NOT NULL,
+                tx_date TEXT NOT NULL,
+                accounting_date TEXT DEFAULT '',
+                debit_amount INTEGER NOT NULL DEFAULT 0,
+                credit_amount INTEGER NOT NULL DEFAULT 0,
+                details TEXT DEFAULT '',
+                raw_counterparty TEXT DEFAULT '',
+                extracted_sender TEXT DEFAULT '',
+                counterparty_account TEXT DEFAULT '',
+                counterparty_bank TEXT DEFAULT '',
+                tx_category TEXT NOT NULL DEFAULT 'sale_inflow',
+                customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+                explicit_invoice_ref TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                source_file TEXT DEFAULT '',
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE CASCADE,
+                ledger_status TEXT NOT NULL DEFAULT 'draft',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_bank_date ON bank_transactions(tx_date);
+            CREATE INDEX IF NOT EXISTS idx_bank_cat ON bank_transactions(tx_category);
+            CREATE INDEX IF NOT EXISTS idx_bank_cust ON bank_transactions(customer_id);
+
+            CREATE TABLE IF NOT EXISTS reconciliations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bank_tx_id INTEGER NOT NULL REFERENCES bank_transactions(id) ON DELETE CASCADE,
+                invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+                matched_amount INTEGER NOT NULL,
+                diff_amount INTEGER NOT NULL DEFAULT 0,
+                match_method TEXT NOT NULL,
+                confidence TEXT NOT NULL DEFAULT 'high',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(bank_tx_id, invoice_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS manual_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+                direction TEXT NOT NULL DEFAULT 'sale',
+                pay_date TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                payment_type TEXT NOT NULL DEFAULT 'cash',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS invoice_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+                line_no INTEGER NOT NULL DEFAULT 1,
+                item_nature TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                unit TEXT DEFAULT '',
+                quantity REAL NOT NULL DEFAULT 0,
+                unit_price REAL NOT NULL DEFAULT 0,
+                tax_rate TEXT DEFAULT '',
+                amount INTEGER NOT NULL DEFAULT 0,
+                tax_amount INTEGER NOT NULL DEFAULT 0,
+                total_amount INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_inv_items_inv ON invoice_items(invoice_id);
+            CREATE INDEX IF NOT EXISTS idx_inv_items_name ON invoice_items(item_name);
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS exclusion_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_type TEXT NOT NULL DEFAULT 'sender',
+                pattern TEXT NOT NULL,
+                normalized_pattern TEXT NOT NULL,
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(rule_type, normalized_pattern)
+            );
+            """
+        )
+        # Seed default bank interest & self-deposit keyword rules if table is empty
+        ex_cnt = conn.execute("SELECT COUNT(*) FROM exclusion_rules").fetchone()[0]
+        if ex_cnt == 0:
+            defaults = [
+                ("keyword", "Tra lai tien gui", "TRA LAI TIEN GUI", "Lãi tiền gửi ngân hàng (không xuất HĐ)"),
+                ("keyword", "nop tien vao tk", "NOP TIEN VAO TK", "Tự nộp tiền vào tài khoản (không xuất HĐ)"),
+            ]
+            for rt, pat, npat, note in defaults:
+                conn.execute(
+                    "INSERT OR IGNORE INTO exclusion_rules (rule_type, pattern, normalized_pattern, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (rt, pat, npat, note, now_iso()),
+                )
+        # Safe migration for existing databases
+        cust_cols = {r[1] for r in conn.execute("PRAGMA table_info(customers)").fetchall()}
+        if "customer_type" not in cust_cols:
+            conn.execute("ALTER TABLE customers ADD COLUMN customer_type TEXT DEFAULT 'HKD / Công ty'")
+        if "party_role" not in cust_cols:
+            conn.execute("ALTER TABLE customers ADD COLUMN party_role TEXT DEFAULT 'customer'")
+
+        inv_cols = {r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()}
+        if "import_batch_id" not in inv_cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN import_batch_id INTEGER")
+        if "direction" not in inv_cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN direction TEXT NOT NULL DEFAULT 'sale'")
+        if "note" not in inv_cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN note TEXT DEFAULT ''")
+
+        # Upgrade invoices UNIQUE constraint from (series, invoice_no) to (direction, series, invoice_no, seller_tax_code)
+        inv_ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='invoices'").fetchone()
+        if inv_ddl and "UNIQUE(series, invoice_no)" in (inv_ddl[0] or ""):
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.executescript(
+                """
+                CREATE TABLE invoices_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    direction TEXT NOT NULL DEFAULT 'sale',
+                    series TEXT NOT NULL,
+                    invoice_no TEXT NOT NULL,
+                    invoice_date TEXT NOT NULL,
+                    seller_tax_code TEXT DEFAULT '',
+                    seller_name TEXT DEFAULT '',
+                    buyer_tax_code TEXT DEFAULT '',
+                    buyer_name TEXT DEFAULT '',
+                    buyer_address TEXT DEFAULT '',
+                    buyer_cccd TEXT DEFAULT '',
+                    amount_before_tax INTEGER NOT NULL DEFAULT 0,
+                    tax_amount INTEGER NOT NULL DEFAULT 0,
+                    discount_amount INTEGER NOT NULL DEFAULT 0,
+                    total_amount INTEGER NOT NULL DEFAULT 0,
+                    status TEXT DEFAULT '',
+                    check_result TEXT DEFAULT '',
+                    customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+                    source_file TEXT DEFAULT '',
+                    import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(direction, series, invoice_no, seller_tax_code)
+                );
+                INSERT INTO invoices_new (
+                    id, direction, series, invoice_no, invoice_date, seller_tax_code, seller_name,
+                    buyer_tax_code, buyer_name, buyer_address, buyer_cccd,
+                    amount_before_tax, tax_amount, discount_amount, total_amount,
+                    status, check_result, customer_id, source_file, import_batch_id, created_at
+                )
+                SELECT
+                    id, COALESCE(direction, 'sale'), series, invoice_no, invoice_date, seller_tax_code, seller_name,
+                    buyer_tax_code, buyer_name, buyer_address, buyer_cccd,
+                    amount_before_tax, tax_amount, discount_amount, total_amount,
+                    status, check_result, customer_id, source_file, import_batch_id, created_at
+                FROM invoices;
+                DROP TABLE invoices;
+                ALTER TABLE invoices_new RENAME TO invoices;
+                """
+            )
+            conn.execute("PRAGMA foreign_keys = ON;")
+
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_invoices_date ON invoices(invoice_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_invoices_cust ON invoices(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_invoices_batch ON invoices(import_batch_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_invoices_dir ON invoices(direction)")
+
+        batch_cols = {r[1] for r in conn.execute("PRAGMA table_info(import_batches)").fetchall()}
+        if "ledger_status" not in batch_cols:
+            conn.execute("ALTER TABLE import_batches ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'posted'")
+        if "data_year" not in batch_cols:
+            conn.execute("ALTER TABLE import_batches ADD COLUMN data_year TEXT DEFAULT ''")
+        if "posted_at" not in batch_cols:
+            conn.execute("ALTER TABLE import_batches ADD COLUMN posted_at TEXT DEFAULT ''")
+
+        inv_cols2 = {r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()}
+        if "ledger_status" not in inv_cols2:
+            conn.execute("ALTER TABLE invoices ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'posted'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_invoices_lstatus ON invoices(ledger_status)")
+
+        mp_cols = {r[1] for r in conn.execute("PRAGMA table_info(manual_payments)").fetchall()}
+        if "direction" not in mp_cols:
+            conn.execute("ALTER TABLE manual_payments ADD COLUMN direction TEXT NOT NULL DEFAULT 'sale'")
+
+        bank_cols = {r[1] for r in conn.execute("PRAGMA table_info(bank_transactions)").fetchall()}
+        if "import_batch_id" not in bank_cols:
+            conn.execute("ALTER TABLE bank_transactions ADD COLUMN import_batch_id INTEGER")
+        if "explicit_invoice_ref" not in bank_cols:
+            conn.execute("ALTER TABLE bank_transactions ADD COLUMN explicit_invoice_ref TEXT DEFAULT ''")
+        if "ledger_status" not in bank_cols:
+            conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'posted'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_batch ON bank_transactions(import_batch_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_lstatus ON bank_transactions(ledger_status)")
+
+        # Backfill legacy rows (where import_batch_id IS NULL) into import_batches grouped by source_file
+        legacy_files = conn.execute(
+            """
+            SELECT DISTINCT source_file FROM (
+                SELECT source_file FROM invoices WHERE import_batch_id IS NULL
+                UNION
+                SELECT source_file FROM bank_transactions WHERE import_batch_id IS NULL
+            )
+            """
+        ).fetchall()
+        for lf in legacy_files:
+            fname = lf[0] or "Dữ liệu trước đó"
+            inv_stat = conn.execute(
+                "SELECT COUNT(*), MIN(invoice_date), MAX(invoice_date), MIN(created_at) FROM invoices WHERE import_batch_id IS NULL AND COALESCE(source_file, '') = ?",
+                (lf[0] or "",),
+            ).fetchone()
+            bank_stat = conn.execute(
+                "SELECT COUNT(*), MIN(tx_date), MAX(tx_date), MIN(created_at) FROM bank_transactions WHERE import_batch_id IS NULL AND COALESCE(source_file, '') = ?",
+                (lf[0] or "",),
+            ).fetchone()
+            icnt, bcnt = inv_stat[0] or 0, bank_stat[0] or 0
+            if icnt == 0 and bcnt == 0:
+                continue
+            parts = []
+            if icnt > 0:
+                parts.append(f"HĐ: {inv_stat[1]} → {inv_stat[2]}")
+            if bcnt > 0:
+                parts.append(f"NH: {bank_stat[1]} → {bank_stat[2]}")
+            created = inv_stat[3] or bank_stat[3] or now_iso()
+            cur = conn.execute(
+                """
+                INSERT INTO import_batches (filename, import_mode, invoices_count, bank_count, date_range_info, created_at)
+                VALUES (?, 'legacy', ?, ?, ?, ?)
+                """,
+                (fname, icnt, bcnt, " | ".join(parts), created),
+            )
+            bid = cur.lastrowid
+            conn.execute(
+                "UPDATE invoices SET import_batch_id = ? WHERE import_batch_id IS NULL AND COALESCE(source_file, '') = ?",
+                (bid, lf[0] or ""),
+            )
+            conn.execute(
+                "UPDATE bank_transactions SET import_batch_id = ? WHERE import_batch_id IS NULL AND COALESCE(source_file, '') = ?",
+                (bid, lf[0] or ""),
+            )
+
+        conn.commit()
+
+
+@contextmanager
+def get_conn():
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_company_identity(conn: sqlite3.Connection) -> tuple[str, str]:
+    """Return (tax_code, company_name) for our own business, inferring from existing sales invoices if unset."""
+    row_tax = conn.execute("SELECT value FROM app_settings WHERE key = 'company_tax_code'").fetchone()
+    row_name = conn.execute("SELECT value FROM app_settings WHERE key = 'company_name'").fetchone()
+    tax = (row_tax["value"] if row_tax else "").strip()
+    name = (row_name["value"] if row_name else "").strip()
+    if not tax:
+        inf = conn.execute(
+            "SELECT seller_tax_code, seller_name FROM invoices WHERE direction = 'sale' AND seller_tax_code != '' LIMIT 1"
+        ).fetchone()
+        if inf:
+            tax = (inf["seller_tax_code"] or "").strip()
+            name = name or (inf["seller_name"] or "").strip()
+    return tax, name
+
+
+def set_company_identity(tax_code: str, company_name: str = ""):
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('company_tax_code', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ((tax_code or "").strip(),),
+        )
+        if company_name:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('company_name', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (company_name.strip(),),
+            )
+
+
+def find_or_create_customer(
+    conn: sqlite3.Connection,
+    canonical_name: str,
+    tax_code: str = "",
+    address: str = "",
+    note: str = "",
+    customer_type: str = "",
+    party_role: str = "customer",
+) -> int:
+    canonical_name = (canonical_name or "").strip()
+    tax_code = (tax_code or "").strip()
+    norm = normalize_text(canonical_name)
+
+    def _merge_role(existing_id: int):
+        if not party_role:
+            return
+        cur_role = conn.execute("SELECT COALESCE(party_role, 'customer') FROM customers WHERE id = ?", (existing_id,)).fetchone()[0]
+        if cur_role != party_role and cur_role != "both":
+            new_role = "both" if {cur_role, party_role} == {"customer", "supplier"} else party_role
+            conn.execute("UPDATE customers SET party_role = ? WHERE id = ?", (new_role, existing_id))
+
+    if tax_code:
+        row = conn.execute(
+            "SELECT id FROM customers WHERE tax_code = ?", (tax_code,)
+        ).fetchone()
+        if row:
+            if customer_type:
+                conn.execute("UPDATE customers SET customer_type = ? WHERE id = ?", (customer_type, row["id"]))
+            _merge_role(row["id"])
+            return row["id"]
+
+    if norm:
+        row = conn.execute(
+            "SELECT id FROM customers WHERE normalized_name = ?", (norm,)
+        ).fetchone()
+        if row:
+            if tax_code:
+                conn.execute(
+                    "UPDATE customers SET tax_code = ? WHERE id = ? AND tax_code = ''",
+                    (tax_code, row["id"]),
+                )
+            if customer_type:
+                conn.execute("UPDATE customers SET customer_type = ? WHERE id = ?", (customer_type, row["id"]))
+            _merge_role(row["id"])
+            return row["id"]
+
+    # Also match if an existing customer uses '&' combining multiple company names
+    if norm:
+        combo_rows = conn.execute(
+            "SELECT id, canonical_name FROM customers WHERE canonical_name LIKE '%&%'"
+        ).fetchall()
+        for cr in combo_rows:
+            parts = [normalize_text(p) for p in cr["canonical_name"].split("&")]
+            if norm in parts:
+                _merge_role(cr["id"])
+                return cr["id"]
+
+    if customer_type:
+        ctype = customer_type
+    elif party_role == "supplier":
+        ctype = "Nhà cung cấp"
+    else:
+        ctype = "Cá nhân" if not any(k in norm for k in ("CONG TY", "CTY", "HO KINH DOANH", "HKD", "TNHH")) else "HKD / Công ty"
+    cur = conn.execute(
+        """
+        INSERT INTO customers (canonical_name, normalized_name, customer_type, party_role, tax_code, address, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (canonical_name, norm, ctype, party_role or "customer", tax_code, address or "", note or "", now_iso()),
+    )
+    return cur.lastrowid
+
+
+def add_or_update_alias(
+    conn: sqlite3.Connection,
+    customer_id: int,
+    alias_name: str = "",
+    bank_account: str = "",
+    bank_name: str = "",
+    keyword: str = "",
+    note: str = "",
+) -> int:
+    alias_name = (alias_name or "").strip()
+    norm_alias = normalize_text(alias_name)
+    bank_account = (bank_account or "").strip()
+    keyword = (keyword or "").strip()
+
+    if bank_account:
+        existing = conn.execute(
+            "SELECT id FROM customer_aliases WHERE bank_account = ? AND customer_id = ?",
+            (bank_account, customer_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE customer_aliases
+                SET alias_name = CASE WHEN ? != '' THEN ? ELSE alias_name END,
+                    normalized_alias = CASE WHEN ? != '' THEN ? ELSE normalized_alias END,
+                    bank_name = CASE WHEN ? != '' THEN ? ELSE bank_name END,
+                    keyword = CASE WHEN ? != '' THEN ? ELSE keyword END,
+                    note = CASE WHEN ? != '' THEN ? ELSE note END
+                WHERE id = ?
+                """,
+                (
+                    alias_name, alias_name,
+                    norm_alias, norm_alias,
+                    bank_name, bank_name,
+                    keyword, keyword,
+                    note, note,
+                    existing["id"],
+                ),
+            )
+            return existing["id"]
+
+    if norm_alias:
+        existing = conn.execute(
+            "SELECT id FROM customer_aliases WHERE normalized_alias = ? AND customer_id = ?",
+            (norm_alias, customer_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE customer_aliases
+                SET bank_account = CASE WHEN ? != '' THEN ? ELSE bank_account END,
+                    bank_name = CASE WHEN ? != '' THEN ? ELSE bank_name END,
+                    keyword = CASE WHEN ? != '' THEN ? ELSE keyword END,
+                    note = CASE WHEN ? != '' THEN ? ELSE note END
+                WHERE id = ?
+                """,
+                (bank_account, bank_account, bank_name, bank_name, keyword, keyword, note, note, existing["id"]),
+            )
+            return existing["id"]
+
+    cur = conn.execute(
+        """
+        INSERT INTO customer_aliases (
+            customer_id, alias_name, normalized_alias, bank_account, bank_name, keyword, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (customer_id, alias_name, norm_alias, bank_account, bank_name or "", keyword, note or "", now_iso()),
+    )
+    return cur.lastrowid
+
+
+def list_available_years(conn: sqlite3.Connection) -> list[str]:
+    years = {"2025", "2026"}
+    for sql in (
+        "SELECT DISTINCT substr(invoice_date, 1, 4) AS y FROM invoices WHERE length(invoice_date) >= 4",
+        "SELECT DISTINCT substr(tx_date, 1, 4) AS y FROM bank_transactions WHERE length(tx_date) >= 4",
+        "SELECT DISTINCT substr(pay_date, 1, 4) AS y FROM manual_payments WHERE length(pay_date) >= 4",
+    ):
+        for r in conn.execute(sql).fetchall():
+            y = (r[0] or "").strip()
+            if len(y) == 4 and y.isdigit():
+                years.add(y)
+    return sorted(years, reverse=True)
+
+
+def list_import_batches(year: str = "") -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT b.*,
+                   (SELECT COUNT(*) FROM invoices i WHERE i.import_batch_id = b.id) AS current_invoices,
+                   (SELECT COUNT(*) FROM bank_transactions t WHERE t.import_batch_id = b.id) AS current_bank,
+                   (SELECT COUNT(DISTINCT r.id) FROM reconciliations r
+                    LEFT JOIN invoices i ON i.id = r.invoice_id
+                    LEFT JOIN bank_transactions t ON t.id = r.bank_tx_id
+                    WHERE i.import_batch_id = b.id OR t.import_batch_id = b.id) AS matched_count
+            FROM import_batches b
+            ORDER BY CASE WHEN COALESCE(b.ledger_status, 'posted') = 'draft' THEN 0 ELSE 1 END, b.id DESC
+            """
+        ).fetchall()
+    out = [dict(r) for r in rows]
+    y = (year or "").strip()
+    if y and y.isdigit():
+        filtered = []
+        for b in out:
+            dy = (b.get("data_year") or "")
+            dr = (b.get("date_range_info") or "")
+            if y in dy or y in dr or not dy:
+                filtered.append(b)
+        return filtered
+    return out
+
+
+def set_batches_ledger_status(batch_ids: list[int], status: str = "posted") -> dict[str, int]:
+    """Post ('posted') or unpost ('draft') selected import batches and their invoices/bank transactions."""
+    if status not in ("draft", "posted"):
+        raise ValueError("Trạng thái không hợp lệ.")
+    if not batch_ids:
+        return {"batches_updated": 0, "invoices_updated": 0, "bank_updated": 0}
+    placeholders = ",".join("?" for _ in batch_ids)
+    ts = now_iso() if status == "posted" else ""
+    with get_conn() as conn:
+        c_b = conn.execute(
+            f"UPDATE import_batches SET ledger_status = ?, posted_at = ? WHERE id IN ({placeholders})",
+            [status, ts, *batch_ids],
+        ).rowcount
+        c_i = conn.execute(
+            f"UPDATE invoices SET ledger_status = ? WHERE import_batch_id IN ({placeholders})",
+            [status, *batch_ids],
+        ).rowcount
+        c_t = conn.execute(
+            f"UPDATE bank_transactions SET ledger_status = ? WHERE import_batch_id IN ({placeholders})",
+            [status, *batch_ids],
+        ).rowcount
+    return {"batches_updated": c_b, "invoices_updated": c_i, "bank_updated": c_t}
+
+
+def delete_import_batches(batch_ids: list[int], cleanup_orphan_customers: bool = True) -> dict[str, int]:
+    if not batch_ids:
+        return {"batches_deleted": 0, "invoices_deleted": 0, "bank_deleted": 0}
+    create_db_backup("pre_delete", force=True)
+    placeholders = ",".join("?" for _ in batch_ids)
+    with get_conn() as conn:
+        inv_cnt = conn.execute(
+            f"SELECT COUNT(*) FROM invoices WHERE import_batch_id IN ({placeholders})", batch_ids
+        ).fetchone()[0]
+        bank_cnt = conn.execute(
+            f"SELECT COUNT(*) FROM bank_transactions WHERE import_batch_id IN ({placeholders})", batch_ids
+        ).fetchone()[0]
+
+        conn.execute(f"DELETE FROM invoices WHERE import_batch_id IN ({placeholders})", batch_ids)
+        conn.execute(f"DELETE FROM bank_transactions WHERE import_batch_id IN ({placeholders})", batch_ids)
+        cur = conn.execute(f"DELETE FROM import_batches WHERE id IN ({placeholders})", batch_ids)
+
+        if cleanup_orphan_customers:
+            # Remove auto-created customers that have no invoices, no bank txs, no aliases, and no manual payments
+            conn.execute(
+                """
+                DELETE FROM customers
+                WHERE id NOT IN (SELECT DISTINCT customer_id FROM invoices WHERE customer_id IS NOT NULL)
+                  AND id NOT IN (SELECT DISTINCT customer_id FROM bank_transactions WHERE customer_id IS NOT NULL)
+                  AND id NOT IN (SELECT DISTINCT customer_id FROM customer_aliases)
+                  AND id NOT IN (SELECT DISTINCT customer_id FROM manual_payments)
+                """
+            )
+
+        return {
+            "batches_deleted": cur.rowcount,
+            "invoices_deleted": inv_cnt,
+            "bank_deleted": bank_cnt,
+        }
+
+
+def list_exclusion_rules() -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM exclusion_rules ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def apply_exclusion_rules(conn: sqlite3.Connection) -> int:
+    """Mark unmatched sale_inflow bank transactions matching exclusion_rules as 'ignored'."""
+    rules = conn.execute("SELECT * FROM exclusion_rules").fetchall()
+    if not rules:
+        return 0
+
+    txs = conn.execute(
+        """
+        SELECT b.id, b.extracted_sender, b.raw_counterparty, b.counterparty_account,
+               b.details, b.explicit_invoice_ref
+        FROM bank_transactions b
+        LEFT JOIN (SELECT bank_tx_id, SUM(matched_amount) AS used FROM reconciliations GROUP BY bank_tx_id) r
+          ON r.bank_tx_id = b.id
+        WHERE b.tx_category = 'sale_inflow'
+          AND b.credit_amount > 0
+          AND COALESCE(r.used, 0) = 0
+        """
+    ).fetchall()
+
+    excluded = 0
+    for tx in txs:
+        # Never auto-exclude if the row already has an explicit invoice number in the HÓA ĐƠN column
+        if (tx["explicit_invoice_ref"] or "").strip():
+            continue
+        nsender = normalize_text(tx["extracted_sender"] or "")
+        nraw = normalize_text(tx["raw_counterparty"] or "")
+        ndetails = normalize_text(tx["details"] or "")
+        acc = (tx["counterparty_account"] or "").strip()
+
+        matched_rule = None
+        for r in rules:
+            rt = r["rule_type"]
+            npat = r["normalized_pattern"]
+            pat = (r["pattern"] or "").strip()
+            if not npat and not pat:
+                continue
+            if rt == "sender" and (nsender == npat or nraw == npat):
+                matched_rule = r
+                break
+            elif rt == "account" and acc and acc == pat:
+                matched_rule = r
+                break
+            elif rt == "keyword" and npat and (npat in ndetails or npat in nsender or npat in nraw):
+                matched_rule = r
+                break
+
+        if matched_rule:
+            reason = matched_rule["note"] or f"Loại trừ tự động: {matched_rule['pattern']}"
+            conn.execute(
+                "UPDATE bank_transactions SET tx_category = 'ignored', note = CASE WHEN note = '' THEN ? ELSE note END WHERE id = ?",
+                (reason, tx["id"]),
+            )
+            excluded += 1
+    return excluded
+
+
+def add_exclusion_rule(rule_type: str, pattern: str, note: str = "") -> dict:
+    pattern = (pattern or "").strip()
+    if not pattern:
+        raise ValueError("Nội dung quy tắc không được trống.")
+    npat = normalize_text(pattern) if rule_type != "account" else pattern
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO exclusion_rules (rule_type, pattern, normalized_pattern, note, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(rule_type, normalized_pattern) DO UPDATE SET
+              note = CASE WHEN excluded.note != '' THEN excluded.note ELSE exclusion_rules.note END
+            """,
+            (rule_type, pattern, npat, note or "Tự nộp tiền / Nội bộ — Không xuất HĐ", now_iso()),
+        )
+        applied = apply_exclusion_rules(conn)
+    return {"applied_count": applied}
