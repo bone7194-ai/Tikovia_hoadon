@@ -707,6 +707,13 @@ def undo_action_log(log_id: int) -> dict:
             if tbl not in ALLOWED_TABLES or rid <= 0:
                 raise ValueError("Dữ liệu hoàn tác không hợp lệ.")
             conn.execute(f"DELETE FROM {tbl} WHERE id = ?", (rid,))
+        elif ukind == "delete_rows":
+            tbl = payload.get("table", "")
+            rids = [int(x) for x in (payload.get("ids") or []) if int(x) > 0]
+            if tbl not in ALLOWED_TABLES or not rids:
+                raise ValueError("Dữ liệu hoàn tác không hợp lệ.")
+            ph = ",".join("?" for _ in rids)
+            conn.execute(f"DELETE FROM {tbl} WHERE id IN ({ph})", rids)
         elif ukind == "delete_reconciliations_by_pair":
             b_id = int(payload.get("bank_tx_id") or 0)
             inv_ids = [int(x) for x in (payload.get("invoice_ids") or [])]

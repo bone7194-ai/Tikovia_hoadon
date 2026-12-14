@@ -1453,12 +1453,18 @@
         </div>
         <div class="form-group" style="margin-bottom:10px;">
           <label>Hình thức</label>
-          <select id="mp-type">
+          <select id="mp-type" onchange="toggleManualPayOffsetOpt()">
             <option value="Tiền mặt">💵 Tiền mặt</option>
             <option value="Bù trừ công nợ">🔄 Bù trừ công nợ</option>
             <option value="CK tài khoản cá nhân">📱 Chuyển khoản TK cá nhân</option>
             <option value="Chiết khấu / Giảm trừ">🏷 Chiết khấu / Giảm trừ</option>
           </select>
+        </div>
+        <div id="mp-offset-wrap" style="display:none;margin-bottom:10px;padding:8px 10px;background:#ecfdf5;border:1px solid #6ee7b7;border-radius:6px;">
+          <label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;font-size:12.5px;color:#065f46;font-weight:600;margin:0;">
+            <input type="checkbox" id="mp-auto-offset" checked style="margin-top:2px;" />
+            <span id="mp-auto-offset-lbl">Tự động cấn trừ sang bên còn lại (Khách hàng ↔ Nhà cung cấp, VD: T&amp;T)</span>
+          </label>
         </div>
         <div class="form-group">
           <label>Ghi chú</label>
@@ -4916,6 +4922,19 @@
       await refreshAll();
     }
 
+    function toggleManualPayOffsetOpt() {
+      const ptype = (document.getElementById("mp-type")?.value || "").toLowerCase();
+      const wrap = document.getElementById("mp-offset-wrap");
+      const lbl = document.getElementById("mp-auto-offset-lbl");
+      if (!wrap) return;
+      const isOffset = ptype.includes("bù trừ");
+      wrap.style.display = isOffset ? "block" : "none";
+      if (lbl) {
+        const opp = state.manualPayDirection === "purchase" ? "Khách hàng (Phải thu)" : "Nhà cung cấp (Phải trả)";
+        lbl.textContent = `Tự động cấn trừ luôn sang bên ${opp} cùng đối tượng này (VD: T&T)`;
+      }
+    }
+
     function openManualPayModal(dir = "sale", prefill = null) {
       const isPur = dir === "purchase";
       const cid = (prefill && prefill.customerId) ? prefill.customerId : (isPur ? state.activeSupplierId : state.activeCustomerId);
@@ -4932,6 +4951,9 @@
       document.getElementById("mp-note").value = (prefill && prefill.ref)
         ? `${isPur ? "Chi" : "Thu"} tiền mặt / bù trừ cho HĐ ${prefill.ref}`
         : "";
+      const offChk = document.getElementById("mp-auto-offset");
+      if (offChk) offChk.checked = true;
+      toggleManualPayOffsetOpt();
       openModal("modal-pay");
     }
 
@@ -4941,9 +4963,10 @@
       const pay_date = document.getElementById("mp-date").value;
       const amount = Number(document.getElementById("mp-amount").value);
       const payment_type = document.getElementById("mp-type").value;
+      const auto_offset = Boolean(document.getElementById("mp-auto-offset")?.checked);
       const note = document.getElementById("mp-note").value.trim();
       if (!cid || !pay_date || !amount) return alert("Nhập ngày và số tiền hợp lệ.");
-      await api("/api/ledger/manual-payment", {
+      const res = await api("/api/ledger/manual-payment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -4952,11 +4975,16 @@
           pay_date,
           amount,
           payment_type,
+          auto_offset,
           note,
         }),
       });
       closeModal("modal-pay");
-      toast(dir === "purchase" ? "Đã thêm phiếu chi tiền mặt / bù trừ NCC." : "Đã thêm phiếu thu tiền mặt / bù trừ.");
+      if (res.mirrored) {
+        toast(`🔄 Đã bù trừ 2 chiều ${fmtMoney(amount)} cho cả Khách hàng & Nhà cung cấp!`);
+      } else {
+        toast(dir === "purchase" ? "Đã thêm phiếu chi tiền mặt / bù trừ NCC." : "Đã thêm phiếu thu tiền mặt / bù trừ.");
+      }
       await refreshAll();
     }
 

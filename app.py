@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v46"
+APP_VERSION = "2026-12-14-v47"
 
 from db import (
     BASE_DIR,
@@ -844,32 +844,50 @@ class AppHandler(BaseHTTPRequestHandler):
 
             if path == "/api/ledger/manual-payment":
                 body = self._read_json_body()
+                cid = int(body["customer_id"])
                 direction = "purchase" if body.get("direction") == "purchase" else "sale"
+                opp_dir = "purchase" if direction == "sale" else "sale"
+                pay_date = body["pay_date"]
                 amt = int(body["amount"])
+                ptype = body.get("payment_type", "Tiền mặt")
+                note = (body.get("note") or "").strip()
+                auto_offset = bool(body.get("auto_offset", False)) and ("bù trừ" in ptype.lower())
+                ts_now = now_iso()
                 with get_conn() as conn:
                     cur = conn.execute(
                         """
                         INSERT INTO manual_payments (customer_id, direction, pay_date, amount, payment_type, note, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (
-                            int(body["customer_id"]),
-                            direction,
-                            body["pay_date"],
-                            amt,
-                            body.get("payment_type", "Tiền mặt"),
-                            body.get("note", ""),
-                            now_iso(),
-                        ),
+                        (cid, direction, pay_date, amt, ptype, note, ts_now),
                     )
                     pid = cur.lastrowid
-                    log_action(
-                        conn, "manual_pay_add",
-                        f"Thêm phiếu {'chi' if direction == 'purchase' else 'thu'} {amt:,}đ",
-                        f"Ngày {body['pay_date']} • {body.get('note', '')}",
-                        "delete_row", {"table": "manual_payments", "id": pid},
-                    )
-                return self._send_json({"ok": True, "id": pid})
+                    mirror_id = None
+                    if auto_offset:
+                        src_lbl = "Phải thu KH" if direction == "sale" else "Phải trả NCC"
+                        mirror_note = f"[Tự cấn trừ từ {src_lbl}] {note}".strip()
+                        cur_m = conn.execute(
+                            """
+                            INSERT INTO manual_payments (customer_id, direction, pay_date, amount, payment_type, note, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (cid, opp_dir, pay_date, amt, ptype, mirror_note, ts_now),
+                        )
+                        mirror_id = cur_m.lastrowid
+                        log_action(
+                            conn, "manual_pay_offset",
+                            f"Bù trừ 2 chiều KH ↔ NCC: {amt:,}đ",
+                            f"Ngày {pay_date} • Tự cấn trừ sang {'Nhà cung cấp' if opp_dir == 'purchase' else 'Khách hàng'} • {note}",
+                            "delete_rows", {"table": "manual_payments", "ids": [pid, mirror_id]},
+                        )
+                    else:
+                        log_action(
+                            conn, "manual_pay_add",
+                            f"Thêm phiếu {'chi' if direction == 'purchase' else 'thu'} {amt:,}đ",
+                            f"Ngày {pay_date} • {note}",
+                            "delete_row", {"table": "manual_payments", "id": pid},
+                        )
+                return self._send_json({"ok": True, "id": pid, "mirrored": bool(mirror_id), "mirror_id": mirror_id, "mirror_direction": opp_dir if mirror_id else None})
 
             self._send_json({"error": "Endpoint not found"}, status=404)
         except Exception as e:
