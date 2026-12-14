@@ -299,11 +299,13 @@ def run_auto_reconcile(
             stats[method] += 1
             stats["total_matched_now"] += 1
 
-        # Pass 0: Explicit 'HÓA ĐƠN' column from bank statement (supports 1-1, 1-many like '2+3+4MTA', and partial payments)
+        # Pass 0: Explicit 'HÓA ĐƠN' column from bank statement — ALWAYS runs FIRST before any other rule.
+        # Supports 1-1 ('31MTA'), 1-many ('2+3+4MTA', '2677 và 1418 và 2748'), and multi-tx partial payments (2 tx -> '31MTA').
         inv_by_no: dict[str, list[dict]] = {}
         for inv in unmatched_invs.values():
             inv_by_no.setdefault(str(inv["invoice_no"]), []).append(inv)
 
+        explicit_reserved_tx_ids: set[int] = set()
         for tx_id in list(unmatched_txs.keys()):
             tx = unmatched_txs.get(tx_id)
             if not tx:
@@ -312,6 +314,11 @@ def run_auto_reconcile(
             tokens = parse_explicit_invoice_tokens(raw_ref)
             if not tokens:
                 continue
+
+            # Đánh dấu dòng NH đã chỉ định rõ số HĐ ở cột HÓA ĐƠN -> không cho các vòng heuristic sau ghép nhầm sang HĐ khác
+            explicit_reserved_tx_ids.add(tx_id)
+            tx_yr = (tx.get("tx_date") or "")[:4]
+            tx_yr2 = tx_yr[2:4] if len(tx_yr) == 4 and tx_yr.isdigit() else ""
 
             selected_invs: list[dict] = []
             used_ids: set[int] = set()
@@ -326,9 +333,24 @@ def run_auto_reconcile(
                     hinted = [c for c in cands if series_hint in (c["series"] or "").upper()]
                     if hinted:
                         cands = hinted
+                # Chống ghép nhầm khác năm (VD giao dịch 2026 ghi '31MTA' không được ghép nhầm sang C25MTA-31 của năm 2025)
+                near_cands = [
+                    c for c in cands
+                    if (not tx_yr)
+                    or (c.get("invoice_date") or "")[:4] == tx_yr
+                    or _date_diff_days(tx["tx_date"], c.get("invoice_date") or "") <= 150
+                ]
+                if near_cands:
+                    cands = near_cands
+                else:
+                    # Nếu tất cả ứng viên đều cách > 150 ngày (khác hẳn năm) -> bỏ qua để tránh ghép nhầm khác năm
+                    continue
+
                 if len(cands) > 1:
                     cands.sort(
                         key=lambda c: (
+                            0 if (tx_yr and (c.get("invoice_date") or "")[:4] == tx_yr) else 1,
+                            0 if (tx_yr2 and f"C{tx_yr2}" in (c.get("series") or "").upper()) else 1,
                             0 if (tx.get("customer_id") and c.get("customer_id") == tx["customer_id"]) else 1,
                             _date_diff_days(tx["tx_date"], c["invoice_date"]),
                             abs(c["remaining_amount"] - tx["remaining_credit"]),
@@ -365,6 +387,10 @@ def run_auto_reconcile(
                         alloc_override=alloc,
                         keep_partial=not is_last,
                     )
+
+        # Bảo vệ tuyệt đối: mọi GD NH có ghi rõ cột HÓA ĐƠN mà chưa khớp ở Pass 0 sẽ KHÔNG bị các vòng 1-4 ghép nhầm sang HĐ khác
+        for r_tx_id in explicit_reserved_tx_ids:
+            unmatched_txs.pop(r_tx_id, None)
 
         # Only run heuristic Passes 1-4 on fully-unmatched invoices (remaining == total_amount)
         # Build fast lookup indexes
