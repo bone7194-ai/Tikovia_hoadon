@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v43"
+APP_VERSION = "2026-12-14-v44"
 
 from db import (
     BASE_DIR,
@@ -39,6 +39,9 @@ from db import (
     create_db_backup,
     list_db_backups,
     restore_db_backup,
+    log_action,
+    list_action_logs,
+    undo_action_log,
     list_exclusion_rules,
     add_exclusion_rule,
     apply_exclusion_rules,
@@ -212,6 +215,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._send_json(list_import_batches(year=yr))
             if path == "/api/backups":
                 return self._send_json(list_db_backups())
+            if path == "/api/history":
+                return self._send_json(list_action_logs(limit=100))
             if path == "/api/backups/download":
                 # Tạo bản snapshot SQLite online an toàn (tự gộp toàn bộ WAL) để tải 1 file .db duy nhất
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -410,10 +415,23 @@ class AppHandler(BaseHTTPRequestHandler):
                 set_company_identity(tax_code, comp_name)
                 return self._send_json({"ok": True, "company_tax_code": tax_code, "company_name": comp_name})
 
+            if path.startswith("/api/history/undo/"):
+                log_id = int(path.split("/")[-1])
+                return self._send_json(undo_action_log(log_id))
+
             if path == "/api/imports/delete":
                 body = self._read_json_body()
                 batch_ids = [int(x) for x in body.get("batch_ids", [])]
+                bpath = create_db_backup("pre_delete_batch", force=True)
                 res = delete_import_batches(batch_ids)
+                if bpath:
+                    with get_conn() as conn:
+                        log_action(
+                            conn, "batch_delete",
+                            f"Xóa {res.get('batches_deleted', len(batch_ids))} đợt nạp dữ liệu",
+                            f"Đã xóa {res.get('invoices_deleted', 0)} HĐ, {res.get('bank_deleted', 0)} GD NH",
+                            "db_backup", {"filename": os.path.basename(bpath)},
+                        )
                 return self._send_json(res)
 
             if path == "/api/imports/post":
@@ -477,25 +495,42 @@ class AppHandler(BaseHTTPRequestHandler):
                 scope = str(body.get("scope", "all") or "all")
                 yr = str(body.get("year", "") or "")
                 bids = [int(x) for x in body.get("batch_ids", [])] if body.get("batch_ids") else None
-                return self._send_json(
-                    run_auto_reconcile(
-                        tolerance=tol,
-                        date_window_days=days,
-                        scope=scope,
-                        year=yr,
-                        batch_ids=bids,
-                    )
+                bpath = create_db_backup("pre_auto_reconcile", force=True)
+                res = run_auto_reconcile(
+                    tolerance=tol,
+                    date_window_days=days,
+                    scope=scope,
+                    year=yr,
+                    batch_ids=bids,
                 )
+                if bpath and res.get("total_matched_now", 0) > 0:
+                    with get_conn() as conn:
+                        log_action(
+                            conn, "auto_reconcile",
+                            f"Đối chiếu tự động ({scope}{f' • Năm {yr}' if yr else ''})",
+                            f"Khớp thêm {res.get('total_matched_now', 0)} cặp, nhận diện {res.get('aliases_resolved', 0)} GD NH",
+                            "db_backup", {"filename": os.path.basename(bpath)},
+                        )
+                return self._send_json(res)
 
             if path == "/api/reconcile/manual":
                 body = self._read_json_body()
+                b_id = int(body["bank_tx_id"])
+                inv_ids = [int(x) for x in body.get("invoice_ids", [])]
                 res = manual_match(
-                    bank_tx_id=int(body["bank_tx_id"]),
-                    invoice_ids=[int(x) for x in body.get("invoice_ids", [])],
+                    bank_tx_id=b_id,
+                    invoice_ids=inv_ids,
                     save_alias=bool(body.get("save_alias", False)),
                     alias_note=str(body.get("alias_note", "")),
                     customer_id=int(body["customer_id"]) if body.get("customer_id") else None,
                 )
+                with get_conn() as conn:
+                    log_action(
+                        conn, "match_add",
+                        f"Ghép thủ công GD NH #{b_id} ↔ {len(inv_ids)} HĐ",
+                        f"Mã HĐ IDs: {', '.join(str(x) for x in inv_ids)}",
+                        "delete_reconciliations_by_pair", {"bank_tx_id": b_id, "invoice_ids": inv_ids},
+                    )
                 return self._send_json(res)
 
             if path == "/api/reconcile/save-alias":
@@ -524,10 +559,24 @@ class AppHandler(BaseHTTPRequestHandler):
                             "UPDATE bank_transactions SET tx_category = ?, note = ? WHERE id = ?",
                             (category, note, tx_id),
                         )
+                        log_action(
+                            conn, "bank_category",
+                            f"Đổi phân loại GD NH {tx['tx_no']}",
+                            f"{tx['tx_category']} → {category}" + (f" • {note}" if note else ""),
+                            "update_fields",
+                            {"table": "bank_transactions", "id": tx_id, "fields": {"tx_category": tx["tx_category"], "note": tx["note"]}},
+                        )
                     elif not customer_id and "note" in body:
                         conn.execute(
                             "UPDATE bank_transactions SET note = ? WHERE id = ?",
                             (note, tx_id),
+                        )
+                        log_action(
+                            conn, "note_update",
+                            f"Sửa ghi chú GD NH {tx['tx_no']}",
+                            note or "(Xóa ghi chú)",
+                            "update_fields",
+                            {"table": "bank_transactions", "id": tx_id, "fields": {"note": tx["note"]}},
                         )
                     if customer_id:
                         cid = int(customer_id)
@@ -597,10 +646,17 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._send_json({"customer_id": cid})
 
             if path == "/api/bank/deduplicate":
-                create_db_backup("pre_bank_dedup", force=True)
+                bpath = create_db_backup("pre_bank_dedup", force=True)
                 with get_conn() as conn:
                     res = deduplicate_existing_bank_transactions(conn)
                     res["aliases_resolved"] = resolve_bank_customers(conn)
+                    if bpath and res.get("removed_count", 0) > 0:
+                        log_action(
+                            conn, "bank_dedup",
+                            f"Lọc trùng NH (xóa {res['removed_count']} dòng)",
+                            f"Gộp {res['merged_groups']} nhóm, tự gán thêm {res['aliases_resolved']} GD NH",
+                            "db_backup", {"filename": os.path.basename(bpath)},
+                        )
                 return self._send_json(res)
 
             if path == "/api/bank/resolve-customers":
@@ -777,8 +833,9 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/ledger/manual-payment":
                 body = self._read_json_body()
                 direction = "purchase" if body.get("direction") == "purchase" else "sale"
+                amt = int(body["amount"])
                 with get_conn() as conn:
-                    conn.execute(
+                    cur = conn.execute(
                         """
                         INSERT INTO manual_payments (customer_id, direction, pay_date, amount, payment_type, note, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -787,13 +844,20 @@ class AppHandler(BaseHTTPRequestHandler):
                             int(body["customer_id"]),
                             direction,
                             body["pay_date"],
-                            int(body["amount"]),
+                            amt,
                             body.get("payment_type", "Tiền mặt"),
                             body.get("note", ""),
                             now_iso(),
                         ),
                     )
-                return self._send_json({"ok": True})
+                    pid = cur.lastrowid
+                    log_action(
+                        conn, "manual_pay_add",
+                        f"Thêm phiếu {'chi' if direction == 'purchase' else 'thu'} {amt:,}đ",
+                        f"Ngày {body['pay_date']} • {body.get('note', '')}",
+                        "delete_row", {"table": "manual_payments", "id": pid},
+                    )
+                return self._send_json({"ok": True, "id": pid})
 
             self._send_json({"error": "Endpoint not found"}, status=404)
         except Exception as e:
@@ -808,6 +872,14 @@ class AppHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/reconcile/matches/"):
                 rec_id = int(path.split("/")[-1])
                 with get_conn() as conn:
+                    old = conn.execute("SELECT * FROM reconciliations WHERE id = ?", (rec_id,)).fetchone()
+                    if old:
+                        log_action(
+                            conn, "match_delete",
+                            f"Hủy ghép cặp #{rec_id} (NH #{old['bank_tx_id']} ↔ HĐ #{old['invoice_id']})",
+                            f"Số tiền khớp: {int(old['matched_amount'] or 0):,}đ",
+                            "restore_row", {"table": "reconciliations", "data": dict(old)},
+                        )
                     conn.execute("DELETE FROM reconciliations WHERE id = ?", (rec_id,))
                 return self._send_json({"ok": True})
 
@@ -832,6 +904,14 @@ class AppHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/ledger/manual-payment/"):
                 pid = int(path.split("/")[-1])
                 with get_conn() as conn:
+                    old = conn.execute("SELECT * FROM manual_payments WHERE id = ?", (pid,)).fetchone()
+                    if old:
+                        log_action(
+                            conn, "manual_pay_delete",
+                            f"Xóa phiếu {'chi' if old['direction'] == 'purchase' else 'thu'} {int(old['amount'] or 0):,}đ",
+                            f"Ngày {old['pay_date']} • {old['note'] or ''}",
+                            "restore_row", {"table": "manual_payments", "data": dict(old)},
+                        )
                     conn.execute("DELETE FROM manual_payments WHERE id = ?", (pid,))
                 return self._send_json({"ok": True})
 

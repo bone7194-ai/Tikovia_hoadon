@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import unicodedata
@@ -466,6 +467,18 @@ def init_db():
 
             CREATE INDEX IF NOT EXISTS idx_opening_bal_lookup
             ON opening_balances(direction, fiscal_year, customer_id);
+
+            CREATE TABLE IF NOT EXISTS action_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT DEFAULT '',
+                undo_kind TEXT DEFAULT '',
+                undo_payload TEXT DEFAULT '',
+                is_undone INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_action_logs_created ON action_logs(id DESC);
             """
         )
         # Seed default bank interest & self-deposit keyword rules if table is empty
@@ -647,6 +660,88 @@ def init_db():
                     )
 
         conn.commit()
+
+
+def log_action(
+    conn,
+    action_type: str,
+    title: str,
+    detail: str = "",
+    undo_kind: str = "",
+    undo_payload: dict | None = None,
+) -> int:
+    payload_str = json.dumps(undo_payload, ensure_ascii=False) if undo_payload else ""
+    cur = conn.execute(
+        """
+        INSERT INTO action_logs (action_type, title, detail, undo_kind, undo_payload, is_undone, created_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?)
+        """,
+        (action_type, title, detail, undo_kind, payload_str, now_iso()),
+    )
+    return int(cur.lastrowid)
+
+
+def list_action_logs(limit: int = 100) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, action_type, title, detail, undo_kind, is_undone, created_at FROM action_logs ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def undo_action_log(log_id: int) -> dict:
+    ALLOWED_TABLES = {"reconciliations", "manual_payments", "customer_aliases", "bank_transactions", "invoices", "customers"}
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM action_logs WHERE id = ?", (int(log_id),)).fetchone()
+        if not row:
+            raise ValueError("Không tìm thấy thao tác cần hoàn tác.")
+        if row["is_undone"]:
+            raise ValueError("Thao tác này đã được hoàn tác trước đó.")
+        ukind = (row["undo_kind"] or "").strip()
+        payload = json.loads(row["undo_payload"]) if row["undo_payload"] else {}
+
+        if ukind == "delete_row":
+            tbl = payload.get("table", "")
+            rid = int(payload.get("id") or 0)
+            if tbl not in ALLOWED_TABLES or rid <= 0:
+                raise ValueError("Dữ liệu hoàn tác không hợp lệ.")
+            conn.execute(f"DELETE FROM {tbl} WHERE id = ?", (rid,))
+        elif ukind == "delete_reconciliations_by_pair":
+            b_id = int(payload.get("bank_tx_id") or 0)
+            inv_ids = [int(x) for x in (payload.get("invoice_ids") or [])]
+            if b_id > 0 and inv_ids:
+                ph = ",".join("?" for _ in inv_ids)
+                conn.execute(f"DELETE FROM reconciliations WHERE bank_tx_id = ? AND invoice_id IN ({ph})", [b_id, *inv_ids])
+        elif ukind == "restore_row":
+            tbl = payload.get("table", "")
+            data = payload.get("data") or {}
+            if tbl not in ALLOWED_TABLES or not isinstance(data, dict) or not data:
+                raise ValueError("Dữ liệu khôi phục không hợp lệ.")
+            cols = [k for k in data.keys() if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", k)]
+            vals = [data[k] for k in cols]
+            ph = ",".join("?" for _ in cols)
+            conn.execute(f"INSERT OR REPLACE INTO {tbl} ({','.join(cols)}) VALUES ({ph})", vals)
+        elif ukind == "update_fields":
+            tbl = payload.get("table", "")
+            rid = int(payload.get("id") or 0)
+            fields = payload.get("fields") or {}
+            if tbl not in ALLOWED_TABLES or rid <= 0 or not fields:
+                raise ValueError("Dữ liệu hoàn tác không hợp lệ.")
+            cols = [k for k in fields.keys() if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", k)]
+            set_sql = ", ".join(f"{c} = ?" for c in cols)
+            conn.execute(f"UPDATE {tbl} SET {set_sql} WHERE id = ?", [fields[c] for c in cols] + [rid])
+        elif ukind == "db_backup":
+            fname = payload.get("filename", "")
+            if not fname:
+                raise ValueError("Không có bản sao lưu đính kèm để quay lại.")
+            res = restore_db_backup(fname)
+            return {"ok": True, "mode": "db_backup", "message": f"Đã quay lại trạng thái trước thao tác: {row['title']}", "restore": res}
+        else:
+            raise ValueError("Thao tác này không hỗ trợ hoàn tác tự động.")
+
+        conn.execute("UPDATE action_logs SET is_undone = 1 WHERE id = ?", (int(log_id),))
+    return {"ok": True, "mode": ukind, "message": f"Đã hoàn tác: {row['title']}"}
 
 
 @contextmanager

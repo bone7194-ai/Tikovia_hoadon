@@ -471,6 +471,7 @@
         <button class="year-pill" onclick="setActiveYear('2025')">2025</button>
       </div>
       <button class="btn btn-success" onclick="exportExcel()">📥 Xuất Báo Cáo Excel (.xlsx)</button>
+      <button class="btn btn-warn" onclick="openHistoryModal()" title="Xem lịch sử thao tác gần nhất &amp; bấm Hoàn tác để quay lại bước trước">↩️ Lịch sử &amp; Hoàn tác</button>
       <button class="btn btn-danger" onclick="openDeleteModal()">🗑 Quản lý / Xóa dữ liệu</button>
     </div>
   </header>
@@ -1730,6 +1731,38 @@
     </div>
   </div>
 
+  <!-- MODAL: Action History & One-Click Undo -->
+  <div id="modal-history" class="modal-backdrop">
+    <div class="modal" style="max-width:860px;">
+      <div class="modal-header">
+        <h3>↩️ Lịch Sử Thao Tác &amp; Hoàn Tác (Quay lại bước trước)</h3>
+        <button class="btn btn-sm" onclick="closeModal('modal-history')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted" style="margin-bottom:10px;">
+          Mỗi khi bạn ghép/hủy ghép, thêm/xóa phiếu tiền mặt, đổi phân loại NH, xóa đợt nạp hoặc chạy đối chiếu tự động, hệ thống tự động ghi lại lịch sử để bạn bấm <strong>↩️ Hoàn tác</strong> quay lại ngay nếu thao tác nhầm.
+        </div>
+        <div class="table-wrap" style="max-height:460px;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:140px;">Thời gian</th>
+                <th>Thao tác</th>
+                <th>Chi tiết</th>
+                <th style="width:140px;">Khôi phục</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-history-logs"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" onclick="openHistoryModal()">🔄 Làm mới</button>
+        <button class="btn btn-primary" onclick="closeModal('modal-history')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
   <div id="app-status-footer" style="position:fixed;right:14px;bottom:10px;z-index:800;background:rgba(15,23,42,0.92);color:#e2e8f0;padding:6px 13px;border-radius:999px;font-size:12px;display:inline-flex;align-items:center;gap:8px;box-shadow:0 3px 12px rgba(0,0,0,0.22);border:1px solid rgba(148,163,184,0.25);backdrop-filter:blur(4px);pointer-events:none;max-width:90vw;">
     <span id="app-status-dot" style="width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;box-shadow:0 0 6px #22c55e;"></span>
     <span id="app-status-text">Sẵn sàng</span>
@@ -2195,6 +2228,54 @@
       document.getElementById("sup-ledger-detail-card").style.display = "none";
       toast("Đã xóa sạch toàn bộ dữ liệu về trống (bản sao lưu dự phòng vẫn giữ trong Quản lý dữ liệu).");
       await refreshAll();
+    }
+
+    async function openHistoryModal() {
+      openModal("modal-history");
+      const tbody = document.getElementById("tbody-history-logs");
+      tbody.innerHTML = `<tr><td colspan="4" class="muted" style="text-align:center;padding:16px;">Đang tải lịch sử thao tác...</td></tr>`;
+      try {
+        const rows = await api("/api/history");
+        if (!rows.length) {
+          tbody.innerHTML = `<tr><td colspan="4" class="muted" style="text-align:center;padding:18px;">Chưa có lịch sử thao tác nào được ghi nhận.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.map(r => {
+          const canUndo = !r.is_undone && !!r.undo_kind;
+          const btnHtml = r.is_undone
+            ? `<span class="badge badge-info">Đã hoàn tác</span>`
+            : (canUndo
+              ? `<button class="btn btn-sm btn-warn" onclick="undoAction(${r.id}, '${esc(r.title).replace(/'/g, "\\'")}', '${esc(r.undo_kind)}')">↩️ Hoàn tác</button>`
+              : `<span class="muted">—</span>`);
+          return `
+          <tr>
+            <td style="white-space:nowrap;">${esc(fmtDateVN(r.created_at).slice(0, 16))}</td>
+            <td><strong>${esc(r.title)}</strong></td>
+            <td class="details-cell">${esc(r.detail || "")}</td>
+            <td style="white-space:nowrap;">${btnHtml}</td>
+          </tr>`;
+        }).join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="4" style="color:#b91c1c;text-align:center;padding:16px;">Lỗi tải lịch sử: ${esc(err.message)}</td></tr>`;
+      }
+    }
+
+    async function undoAction(logId, title, undoKind) {
+      const msg = undoKind === "db_backup"
+        ? `Quay lại toàn bộ dữ liệu về ngay TRƯỚC thao tác:\n"${title}"?`
+        : `Hoàn tác thao tác:\n"${title}"?`;
+      if (!confirm(msg)) return;
+      setTaskStatus(`Đang hoàn tác: ${title}...`);
+      try {
+        const res = await api(`/api/history/undo/${logId}`, { method: "POST" });
+        toast(`✅ ${res.message || "Đã hoàn tác thành công!"}`);
+        await refreshAll();
+        await openHistoryModal();
+        clearTaskStatus("✅ Đã hoàn tác xong");
+      } catch (err) {
+        clearTaskStatus("❌ Lỗi hoàn tác");
+        toast("Lỗi hoàn tác: " + err.message);
+      }
     }
 
     async function openDeleteModal() {
