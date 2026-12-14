@@ -463,144 +463,16 @@ def export_supplier_all_excel_bytes(
     date_to: str = "",
     include_opening: bool = False,
     only_with_invoices: bool = True,
-) -> bytes:
-    """Export dedicated Excel workbook for ALL Suppliers (Summary + Chronological Detail + Goods Items)."""
-    wb = openpyxl.Workbook()
-    period_txt = _period_label_vn(year, date_from, date_to)
-
-    sup_summaries = get_customer_ledger_summary(
-        only_with_invoices=only_with_invoices,
+) -> tuple[bytes, str]:
+    """Export formatted Vietnamese accounting Excel workbook for ALL Suppliers (3 sheets, Có/Nợ split, live formulas)."""
+    return _export_party_all_excel_bytes(
         direction="purchase",
         year=year,
-        include_opening=include_opening,
         date_from=date_from,
         date_to=date_to,
+        include_opening=include_opening,
+        only_with_invoices=only_with_invoices,
     )
-
-    # Sheet 1: Tổng hợp Công nợ Nhà cung cấp
-    ws_sum = wb.active
-    ws_sum.title = "Tong_Hop_Cong_No_NCC"
-    ws_sum.append([f"TỔNG HỢP CÔNG NỢ NHÀ CUNG CẤP ({period_txt})"])
-    ws_sum.append([f"Tổng số NCC: {len(sup_summaries)} • Cộng nợ đầu kỳ: {'Có' if include_opening else 'Không'}"])
-    ws_sum.append([])
-    ws_sum.append([
-        "STT", "Nhà cung cấp", "MST", "Tên NH / TK quy đổi",
-        "Số HĐ đầu vào", "Số lần chi NH", "Nợ đầu kỳ",
-        "Tổng HĐ đầu vào", "Đã chi NH", "Chi tiền mặt / Bù trừ",
-        "Làm tròn VAT", "Phải trả NCC còn lại"
-    ])
-    tot_open = tot_inv = tot_bank = tot_man = tot_rnd = tot_bal = 0
-    for idx, s in enumerate(sup_summaries, start=1):
-        alias_str = "; ".join(
-            a.get("alias_name") or a.get("bank_account") or ""
-            for a in (s.get("aliases") or [])
-            if (a.get("alias_name") or a.get("bank_account"))
-        )
-        op = s.get("opening_balance", 0) or 0
-        tot_open += op
-        tot_inv += s["total_invoiced"]
-        tot_bank += s["total_bank_received"]
-        tot_man += s["total_manual_paid"]
-        tot_rnd += s["rounding_diff"]
-        tot_bal += s["balance"]
-        ws_sum.append([
-            idx, s["canonical_name"], s["tax_code"], alias_str,
-            s["invoice_count"], s["bank_tx_count"], op,
-            s["total_invoiced"], s["total_bank_received"], s["total_manual_paid"],
-            s["rounding_diff"], s["balance"],
-        ])
-    ws_sum.append([
-        "", "TỔNG CỘNG", "", "",
-        sum(s["invoice_count"] for s in sup_summaries),
-        sum(s["bank_tx_count"] for s in sup_summaries),
-        tot_open, tot_inv, tot_bank, tot_man, tot_rnd, tot_bal,
-    ])
-    _style_titled_sheet(ws_sum, header_row=4, money_cols={7, 8, 9, 10, 11, 12}, total_row=ws_sum.max_row)
-
-    # Sheet 2: Sổ chi tiết công nợ từng NCC
-    ws_dt = wb.create_sheet("So_Chi_Tiet_NCC")
-    ws_dt.append([f"SỔ CHI TIẾT CÔNG NỢ TẤT CẢ NHÀ CUNG CẤP ({period_txt})"])
-    ws_dt.append([])
-    ws_dt.append([
-        "Nhà cung cấp", "MST", "Ngày", "Loại", "Số chứng từ / Bút toán",
-        "Diễn giải / Đơn vị thụ hưởng NH", "Chi tiết hàng hóa / dịch vụ",
-        "Phải trả (HĐ NCC)", "Đã chi (NH/TM)", "Dư nợ NCC lũy kế", "Ghi chú"
-    ])
-    for s in sup_summaries:
-        detail = get_customer_ledger_detail(
-            s["customer_id"],
-            direction="purchase",
-            year=year,
-            include_opening=include_opening,
-            date_from=date_from,
-            date_to=date_to,
-        )
-        for ev in detail["events"]:
-            items_txt = "\n".join(
-                f"• {it['item_name']} ({it['quantity']:g} {it['unit']} × {round(it['unit_price'] or 0):,}đ = {(it['total_amount'] or it['amount']):,}đ)"
-                if it.get("quantity")
-                else f"• {it['item_name']}"
-                for it in (ev.get("items") or [])
-            )
-            kind_lbl = (
-                "Đầu kỳ" if ev["kind"] == "opening"
-                else ("HĐ Đầu vào" if ev["kind"] == "invoice"
-                      else ("Thu hoàn NCC" if ev["kind"] == "bank_refund"
-                            else ("Chi NH" if ev["kind"] == "bank" else "Chi khác")))
-            )
-            desc_txt = ev.get("bank_sender") or ev.get("party_name") or ev.get("description") or ""
-            if ev["kind"] == "bank" and ev.get("description"):
-                desc_txt = f"{desc_txt} — {ev['description']}"
-            ws_dt.append([
-                s["canonical_name"], s["tax_code"], ev["date"], kind_lbl, ev["ref"],
-                desc_txt, items_txt,
-                ev["debit"], ev["credit"], ev["running_balance"], ev["note"],
-            ])
-    _style_titled_sheet(ws_dt, header_row=3, money_cols={8, 9, 10})
-
-    # Sheet 3: Chi tiết hàng hóa đầu vào của NCC
-    ws_it = wb.create_sheet("Chi_Tiet_Hang_Hoa_NCC")
-    ws_it.append([f"CHI TIẾT HÀNG HÓA MUA VÀO TỪ NHÀ CUNG CẤP ({period_txt})"])
-    ws_it.append([])
-    ws_it.append([
-        "Nhà cung cấp", "MST NCC", "Ngày HĐ", "Ký hiệu - Số HĐ", "STT dòng",
-        "Tên hàng hóa, dịch vụ", "ĐVT", "Số lượng", "Đơn giá", "Thuế suất",
-        "Thành tiền", "Tiền thuế", "Tổng cộng"
-    ])
-    d_sql, d_params = _build_date_where("i.invoice_date", year, date_from, date_to)
-    with get_conn() as conn:
-        item_rows = conn.execute(
-            f"""
-            SELECT i.seller_name, i.seller_tax_code, i.invoice_date, i.series, i.invoice_no,
-                   it.line_no, it.item_name, it.unit, it.quantity, it.unit_price,
-                   it.tax_rate, it.amount, it.tax_amount, it.total_amount
-            FROM invoice_items it
-            JOIN invoices i ON i.id = it.invoice_id
-            WHERE i.direction = 'purchase'
-              AND COALESCE(i.ledger_status, 'posted') = 'posted'
-              AND {VALID_INV_I_STATUS_SQL}
-              {d_sql}
-            ORDER BY i.seller_name ASC, i.invoice_date ASC, CAST(i.invoice_no AS INTEGER) ASC, it.line_no ASC
-            """,
-            d_params,
-        ).fetchall()
-    sum_amt = sum_tax = sum_tot = 0
-    for r in item_rows:
-        sum_amt += r["amount"] or 0
-        sum_tax += r["tax_amount"] or 0
-        sum_tot += r["total_amount"] or 0
-        ws_it.append([
-            r["seller_name"], r["seller_tax_code"], r["invoice_date"],
-            f"{r['series']}-{r['invoice_no']}", r["line_no"],
-            r["item_name"], r["unit"], r["quantity"], r["unit_price"],
-            r["tax_rate"], r["amount"], r["tax_amount"], r["total_amount"],
-        ])
-    ws_it.append(["", "", "", "", "", "TỔNG CỘNG", "", "", "", "", sum_amt, sum_tax, sum_tot])
-    _style_titled_sheet(ws_it, header_row=3, money_cols={9, 11, 12, 13}, total_row=ws_it.max_row)
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
 
 
 def _resolve_period_meta(
@@ -654,12 +526,33 @@ def export_customer_all_excel_bytes(
     only_with_invoices: bool = True,
 ) -> tuple[bytes, str]:
     """Export formatted Vietnamese accounting Excel workbook for ALL Customers (3 sheets, Nợ/Có split, live formulas)."""
+    return _export_party_all_excel_bytes(
+        direction="sale",
+        year=year,
+        date_from=date_from,
+        date_to=date_to,
+        include_opening=include_opening,
+        only_with_invoices=only_with_invoices,
+    )
+
+
+def _export_party_all_excel_bytes(
+    direction: str = "sale",
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    include_opening: bool = False,
+    only_with_invoices: bool = True,
+) -> tuple[bytes, str]:
+    """Shared Vietnamese accounting Excel exporter for ALL Customers (sale / TK 131) or ALL Suppliers (purchase / TK 331)."""
+    is_pur = (direction == "purchase")
+    dir_val = "purchase" if is_pur else "sale"
     wb = openpyxl.Workbook()
-    title_sfx, period_line, file_slug = _resolve_period_meta("sale", year, date_from, date_to)
+    title_sfx, period_line, file_slug = _resolve_period_meta(dir_val, year, date_from, date_to)
 
     cust_summaries = get_customer_ledger_summary(
         only_with_invoices=only_with_invoices,
-        direction="sale",
+        direction=dir_val,
         year=year,
         include_opening=include_opening,
         date_from=date_from,
@@ -706,21 +599,29 @@ def export_customer_all_excel_bytes(
     EV_OPEN_FILL = PatternFill(start_color="FFFBEB", end_color="FFFBEB", fill_type="solid")
 
     # =========================================================================
-    # SHEET 1: Tong_Hop_Cong_No_KH (Header 3 tầng: Row 4, 5, 6 — Freeze A7)
+    # SHEET 1: Tong_Hop_Cong_No_KH / Tong_Hop_Cong_No_NCC (Header 3 tầng: Row 4, 5, 6 — Freeze A7)
     # =========================================================================
     ws1 = wb.active
-    ws1.title = "Tong_Hop_Cong_No_KH"
+    ws1.title = "Tong_Hop_Cong_No_NCC" if is_pur else "Tong_Hop_Cong_No_KH"
     ws1.freeze_panes = "A7"
 
-    ws1["A1"] = f"TỔNG HỢP CÔNG NỢ KHÁCH HÀNG{title_sfx}"
+    ws1["A1"] = (
+        f"TỔNG HỢP CÔNG NỢ NHÀ CUNG CẤP{title_sfx}"
+        if is_pur
+        else f"TỔNG HỢP CÔNG NỢ KHÁCH HÀNG{title_sfx}"
+    )
     ws1["A1"].font = TITLE_FONT
     ws1["A2"] = period_line
     ws1["A2"].font = SUB_FONT
     ws1.row_dimensions[1].height = 24
-    ws1.row_dimensions[2].height = 18
+    ws1.row_dimensions[2].height = 20
 
     # Cột A..F gộp dọc A4:A6 .. F4:F6 cho khối tiêu đề liền mạch, cân đối
-    row6_left = ["STT", "Khách hàng", "MST", "Tên NH / Alias quy đổi", "Số HĐ bán ra", "Số lần CK"]
+    row6_left = (
+        ["STT", "Nhà cung cấp", "MST", "Tên NH / Alias quy đổi", "Số HĐ đầu vào", "Số lần chi NH"]
+        if is_pur
+        else ["STT", "Khách hàng", "MST", "Tên NH / Alias quy đổi", "Số HĐ bán ra", "Số lần CK"]
+    )
     for idx_c, txt in enumerate(row6_left, start=1):
         col_l = get_column_letter(idx_c)
         ws1.cell(4, idx_c, txt)
@@ -755,16 +656,28 @@ def export_customer_all_excel_bytes(
     ws1.row_dimensions[4].height = 24
 
     # Row 5 & 6: Detail headers (G5:O6)
-    ws1["G5"] = "Nợ \n(Phải thu KH)"
-    ws1["H5"] = "Có \n(KH ứng trước)"
-    ws1["I5"] = "Tổng xuất HĐ Bán ra"
-    ws1["J5"] = "Đã thu"
-    ws1["J6"] = "TỔNG THU"
-    ws1["K6"] = "Thu Ngân Hàng"
-    ws1["L6"] = "Thu tiền mặt / Bù trừ"
-    ws1["M5"] = "Chi hoàn KH"
-    ws1["N5"] = "Nợ \n(Phải thu KH)"
-    ws1["O5"] = "Có \n(KH ứng trước)"
+    if is_pur:
+        ws1["G5"] = "Có \n(Phải trả NCC)"
+        ws1["H5"] = "Nợ \n(Ứng trước NCC)"
+        ws1["I5"] = "Tổng HĐ Đầu vào"
+        ws1["J5"] = "Đã chi"
+        ws1["J6"] = "TỔNG CHI"
+        ws1["K6"] = "Chi Ngân Hàng"
+        ws1["L6"] = "Chi tiền mặt / Bù trừ"
+        ws1["M5"] = "Thu hoàn NCC"
+        ws1["N5"] = "Có \n(Phải trả NCC)"
+        ws1["O5"] = "Nợ \n(Ứng trước NCC)"
+    else:
+        ws1["G5"] = "Nợ \n(Phải thu KH)"
+        ws1["H5"] = "Có \n(KH ứng trước)"
+        ws1["I5"] = "Tổng xuất HĐ Bán ra"
+        ws1["J5"] = "Đã thu"
+        ws1["J6"] = "TỔNG THU"
+        ws1["K6"] = "Thu Ngân Hàng"
+        ws1["L6"] = "Thu tiền mặt / Bù trừ"
+        ws1["M5"] = "Chi hoàn KH"
+        ws1["N5"] = "Nợ \n(Phải thu KH)"
+        ws1["O5"] = "Có \n(KH ứng trước)"
 
     for rng in ("G5:G6", "H5:H6", "I5:I6", "J5:L5", "M5:M6", "N5:N6", "O5:O6"):
         ws1.merge_cells(rng)
@@ -856,12 +769,16 @@ def export_customer_all_excel_bytes(
         ws1.column_dimensions[get_column_letter(ci)].width = w
 
     # =========================================================================
-    # SHEET 2: So_Chi_Tiet_KH (Header 2 tầng: Row 5, 6 — Freeze A7 — AutoFilter)
+    # SHEET 2: So_Chi_Tiet_KH / So_Chi_Tiet_NCC (Header 2 tầng: Row 5, 6 — Freeze A7 — AutoFilter)
     # =========================================================================
-    ws2 = wb.create_sheet("So_Chi_Tiet_KH")
+    ws2 = wb.create_sheet("So_Chi_Tiet_NCC" if is_pur else "So_Chi_Tiet_KH")
     ws2.freeze_panes = "A7"
 
-    ws2["A1"] = f"SỔ CHI TIẾT CÔNG NỢ KHÁCH HÀNG{title_sfx}"
+    ws2["A1"] = (
+        f"SỔ CHI TIẾT CÔNG NỢ NHÀ CUNG CẤP{title_sfx}"
+        if is_pur
+        else f"SỔ CHI TIẾT CÔNG NỢ KHÁCH HÀNG{title_sfx}"
+    )
     ws2["A1"].font = TITLE_FONT
     ws2["A2"] = period_line
     ws2["A2"].font = SUB_FONT
@@ -869,10 +786,17 @@ def export_customer_all_excel_bytes(
     ws2.row_dimensions[2].height = 20
 
     # Gộp dọc A5:A6 .. G5:G6 liền mạch giống Sheet 1, vẫn giữ AutoFilter ở hàng 6
-    left_headers_2 = [
-        "Khách hàng", "MST", "Ngày", "Loại", "Số chứng từ / Bút toán",
-        "Diễn giải / Người chuyển NH", "Chi tiết hàng hóa / dịch vụ",
-    ]
+    left_headers_2 = (
+        [
+            "Nhà cung cấp", "MST", "Ngày", "Loại", "Số chứng từ / Bút toán",
+            "Diễn giải / Đơn vị thụ hưởng NH", "Chi tiết hàng hóa / dịch vụ",
+        ]
+        if is_pur
+        else [
+            "Khách hàng", "MST", "Ngày", "Loại", "Số chứng từ / Bút toán",
+            "Diễn giải / Người chuyển NH", "Chi tiết hàng hóa / dịch vụ",
+        ]
+    )
     for ci, txt in enumerate(left_headers_2, start=1):
         col_l = get_column_letter(ci)
         ws2.cell(5, ci, txt)
@@ -900,9 +824,11 @@ def export_customer_all_excel_bytes(
             c.font = CLOSING_GRP_FONT
     ws2.row_dimensions[5].height = 24
 
-    right_headers_2 = [
-        "Nợ \n(Phải thu)", "Có \n(Đã thu NH/TM)", "Nợ \n(Phải thu)", "Có \n(KH ứng trước)",
-    ]
+    right_headers_2 = (
+        ["Có \n(Phải trả HĐ)", "Nợ \n(Đã chi NH/TM)", "Có \n(Phải trả NCC)", "Nợ \n(Ứng trước NCC)"]
+        if is_pur
+        else ["Nợ \n(Phải thu)", "Có \n(Đã thu NH/TM)", "Nợ \n(Phải thu)", "Có \n(KH ứng trước)"]
+    )
     for offset, txt in enumerate(right_headers_2):
         ci = 8 + offset
         c = ws2.cell(6, ci, txt)
@@ -933,7 +859,7 @@ def export_customer_all_excel_bytes(
     for s in cust_summaries:
         detail = get_customer_ledger_detail(
             s["customer_id"],
-            direction="sale",
+            direction=dir_val,
             year=year,
             include_opening=include_opening,
             date_from=date_from,
@@ -956,23 +882,34 @@ def export_customer_all_excel_bytes(
                 desc_txt = ev.get("description") or "Số dư đầu kỳ"
                 ev_fill = EV_OPEN_FILL
             elif ev["kind"] == "invoice":
-                kind_lbl = "Hóa đơn"
-                desc_txt = f"BÁN HÀNG {ev.get('party_name') or s['canonical_name']}"
+                kind_lbl = "HĐ Đầu vào" if is_pur else "Hóa đơn"
+                prefix_act = "MUA HÀNG" if is_pur else "BÁN HÀNG"
+                desc_txt = f"{prefix_act} {ev.get('party_name') or s['canonical_name']}"
                 ev_fill = WHITE_FILL
             elif ev["kind"] == "bank":
-                kind_lbl = "Ngân hàng"
+                kind_lbl = "Chi NH" if is_pur else "Ngân hàng"
                 sender = ev.get("bank_sender") or ""
-                desc_txt = f"Thu tiền ngân hàng — {sender}" if sender else "Thu tiền ngân hàng"
+                if is_pur:
+                    desc_txt = f"Chi tiền ngân hàng — {sender}" if sender else "Chi tiền ngân hàng"
+                else:
+                    desc_txt = f"Thu tiền ngân hàng — {sender}" if sender else "Thu tiền ngân hàng"
                 ev_fill = EV_BANK_FILL
             elif ev["kind"] == "bank_refund":
-                kind_lbl = "Chi hoàn KH"
+                kind_lbl = "Thu hoàn NCC" if is_pur else "Chi hoàn KH"
                 sender = ev.get("bank_sender") or ""
-                desc_txt = f"Chi hoàn tiền KH — {sender}" if sender else "Chi hoàn tiền KH"
+                if is_pur:
+                    desc_txt = f"Thu tiền NH hoàn từ NCC — {sender}" if sender else "Thu tiền NH hoàn từ NCC"
+                else:
+                    desc_txt = f"Chi hoàn tiền KH — {sender}" if sender else "Chi hoàn tiền KH"
                 ev_fill = EV_REFUND_FILL
             else:
-                kind_lbl = "Thu tiền mặt"
-                desc_txt = ev.get("description") or "Thu tiền mặt"
+                kind_lbl = "Chi tiền mặt" if is_pur else "Thu tiền mặt"
+                desc_txt = ev.get("description") or ("Chi tiền mặt" if is_pur else "Thu tiền mặt")
                 ev_fill = EV_CASH_FILL
+
+            u_note = (ev.get("user_note") or "").strip()
+            if u_note and ev["kind"] != "manual":
+                desc_txt = f"{desc_txt}\n📝 {u_note}"
 
             run_bal = ev.get("running_balance", 0) or 0
             last_run_bal = run_bal
@@ -981,7 +918,9 @@ def export_customer_all_excel_bytes(
             vals2 = [
                 s["canonical_name"], s["tax_code"], _fmt_date_vn(ev["date"]), kind_lbl, ev["ref"],
                 desc_txt, items_txt,
-                ev.get("debit") or 0, ev.get("credit") or 0, bal_no, bal_co,
+                0 if ev["kind"] == "opening" else (ev.get("debit") or 0),
+                0 if ev["kind"] == "opening" else (ev.get("credit") or 0),
+                bal_no, bal_co,
             ]
             for ci, v in enumerate(vals2, start=1):
                 cell = ws2.cell(r2, ci, v)
@@ -1008,7 +947,7 @@ def export_customer_all_excel_bytes(
             ws2.row_dimensions[r2].height = max(22, min(180, n_lines * 16 + 6))
             r2 += 1
 
-        # Dòng TỔNG CỘNG của riêng từng Khách hàng (vẫn giữ tên KH & MST để lọc AutoFilter không bị mất dòng tổng)
+        # Dòng TỔNG CỘNG của riêng từng KH/NCC (vẫn giữ tên & MST để lọc AutoFilter không bị mất dòng tổng)
         cust_end_r = r2 - 1
         end_no = last_run_bal if last_run_bal > 0 else 0
         end_co = abs(last_run_bal) if last_run_bal < 0 else 0
@@ -1016,7 +955,7 @@ def export_customer_all_excel_bytes(
             s["canonical_name"],
             s["tax_code"],
             "",
-            "Tổng KH",
+            "Tổng NCC" if is_pur else "Tổng KH",
             "",
             f"TỔNG CỘNG — {s['canonical_name']}",
             "",
@@ -1046,41 +985,50 @@ def export_customer_all_excel_bytes(
 
     ws2.auto_filter.ref = f"A6:K{max(6, r2 - 1)}"
 
-    col_widths_2 = {1: 36, 2: 15, 3: 13, 4: 13, 5: 19, 6: 38, 7: 50, 8: 16, 9: 18, 10: 16, 11: 19}
+    col_widths_2 = {1: 36, 2: 15, 3: 13, 4: 14, 5: 19, 6: 38, 7: 50, 8: 16, 9: 18, 10: 16, 11: 19}
     for ci, w in col_widths_2.items():
         ws2.column_dimensions[get_column_letter(ci)].width = w
 
     # =========================================================================
-    # SHEET 3: Chi_Tiet_Hang_Hoa_Ban_Ra (Row 1 title, Row 2 period, Row 3 header)
+    # SHEET 3: Chi_Tiet_Hang_Hoa_Ban_Ra / Chi_Tiet_Hang_Hoa_NCC (Row 1 title, Row 2 period, Row 3 header)
     # =========================================================================
-    ws_it = wb.create_sheet("Chi_Tiet_Hang_Hoa_Ban_Ra")
-    ws_it.append([f"CHI TIẾT HÀNG HÓA BÁN RA CHO KHÁCH HÀNG{title_sfx}"])
+    ws_it = wb.create_sheet("Chi_Tiet_Hang_Hoa_NCC" if is_pur else "Chi_Tiet_Hang_Hoa_Ban_Ra")
+    ws_it.append([
+        f"CHI TIẾT HÀNG HÓA MUA VÀO TỪ NHÀ CUNG CẤP{title_sfx}"
+        if is_pur
+        else f"CHI TIẾT HÀNG HÓA BÁN RA CHO KHÁCH HÀNG{title_sfx}"
+    ])
     ws_it.append([period_line])
     ws_it.append([
-        "Khách hàng", "MST KH", "Ngày HĐ", "Ký hiệu - Số HĐ", "STT dòng",
+        "Nhà cung cấp" if is_pur else "Khách hàng",
+        "MST NCC" if is_pur else "MST KH",
+        "Ngày HĐ", "Ký hiệu - Số HĐ", "STT dòng",
         "Tên hàng hóa, dịch vụ", "ĐVT", "Số lượng", "Đơn giá", "Thuế suất",
         "Thành tiền", "Tiền thuế", "Tổng cộng"
     ])
     d_sql, d_params = _build_date_where("i.invoice_date", year, date_from, date_to)
+    party_name_col = "i.seller_name" if is_pur else "i.buyer_name"
+    party_tax_col = "i.seller_tax_code" if is_pur else "i.buyer_tax_code"
     with get_conn() as conn:
         item_rows = conn.execute(
             f"""
-            SELECT i.buyer_name, i.buyer_tax_code, i.invoice_date, i.series, i.invoice_no,
+            SELECT {party_name_col} AS party_name, {party_tax_col} AS party_tax,
+                   i.invoice_date, i.series, i.invoice_no,
                    it.line_no, it.item_name, it.unit, it.quantity, it.unit_price,
                    it.tax_rate, it.amount, it.tax_amount, it.total_amount
             FROM invoice_items it
             JOIN invoices i ON i.id = it.invoice_id
-            WHERE COALESCE(i.direction, 'sale') = 'sale'
+            WHERE COALESCE(i.direction, 'sale') = ?
               AND COALESCE(i.ledger_status, 'posted') = 'posted'
               AND {VALID_INV_I_STATUS_SQL}
               {d_sql}
-            ORDER BY i.buyer_name ASC, i.invoice_date ASC, CAST(i.invoice_no AS INTEGER) ASC, it.line_no ASC
+            ORDER BY {party_name_col} ASC, i.invoice_date ASC, CAST(i.invoice_no AS INTEGER) ASC, it.line_no ASC
             """,
-            d_params,
+            [dir_val, *d_params],
         ).fetchall()
     for r in item_rows:
         ws_it.append([
-            r["buyer_name"], r["buyer_tax_code"], r["invoice_date"],
+            r["party_name"], r["party_tax"], r["invoice_date"],
             f"{r['series']}-{r['invoice_no']}", r["line_no"],
             r["item_name"], r["unit"], r["quantity"], r["unit_price"],
             r["tax_rate"], r["amount"], r["tax_amount"], r["total_amount"],
@@ -1115,7 +1063,8 @@ def export_customer_all_excel_bytes(
 
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue(), f"Tong_Hop_Cong_No_KH_{file_slug}.xlsx"
+    prefix_fn = "Tong_Hop_Cong_No_NCC" if is_pur else "Tong_Hop_Cong_No_KH"
+    return buf.getvalue(), f"{prefix_fn}_{file_slug}.xlsx"
 
 
 def export_party_detail_excel_bytes(

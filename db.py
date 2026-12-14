@@ -417,6 +417,20 @@ def init_db():
                 created_at TEXT NOT NULL,
                 UNIQUE(rule_type, normalized_pattern)
             );
+
+            CREATE TABLE IF NOT EXISTS opening_balances (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+                direction TEXT NOT NULL DEFAULT 'sale',
+                fiscal_year INTEGER NOT NULL,
+                amount INTEGER NOT NULL DEFAULT 0,
+                note TEXT DEFAULT '',
+                updated_at TEXT NOT NULL,
+                UNIQUE(customer_id, direction, fiscal_year)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_opening_bal_lookup
+            ON opening_balances(direction, fiscal_year, customer_id);
             """
         )
         # Seed default bank interest & self-deposit keyword rules if table is empty

@@ -13,7 +13,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-12-v28"
+APP_VERSION = "2026-12-14-v29"
 
 from db import (
     BASE_DIR,
@@ -204,6 +204,22 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._send_json(list_db_backups())
             if path == "/api/exclusions":
                 return self._send_json(list_exclusion_rules())
+            if path == "/api/ledger/opening-balances":
+                direction = qs.get("direction", ["sale"])[0]
+                yr = qs.get("year", [""])[0].strip()
+                dir_val = "purchase" if direction == "purchase" else "sale"
+                with get_conn() as conn:
+                    if yr and yr.isdigit():
+                        rows = conn.execute(
+                            "SELECT * FROM opening_balances WHERE direction = ? AND fiscal_year = ?",
+                            (dir_val, int(yr)),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT * FROM opening_balances WHERE direction = ? ORDER BY fiscal_year ASC",
+                            (dir_val,),
+                        ).fetchall()
+                return self._send_json([dict(r) for r in rows])
             if path == "/api/ledger":
                 only_inv = qs.get("only_with_invoices", ["true"])[0].lower() != "false"
                 direction = qs.get("direction", ["sale"])[0]
@@ -272,18 +288,17 @@ class AppHandler(BaseHTTPRequestHandler):
                 d_to = qs.get("date_to", [""])[0].strip()
                 inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
                 only_inv = qs.get("only_with_invoices", ["true"])[0].lower() != "false"
-                data = export_supplier_all_excel_bytes(
+                data, fname = export_supplier_all_excel_bytes(
                     year=yr,
                     date_from=d_from,
                     date_to=d_to,
                     include_opening=inc_op,
                     only_with_invoices=only_inv,
                 )
-                suffix = f"_{yr}" if (yr and yr.isdigit()) else ""
                 return self._send_bytes(
                     data,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    filename=f"Cong_No_Nha_Cung_Cap_Toan_Bo{suffix}.xlsx",
+                    filename=fname,
                 )
             if path.startswith("/api/export/party-excel/"):
                 cid = int(path.split("/")[-1])
@@ -566,6 +581,33 @@ class AppHandler(BaseHTTPRequestHandler):
                         ),
                     )
                 return self._send_json({"ok": True})
+
+            if path == "/api/ledger/opening-balance":
+                body = self._read_json_body()
+                cid = int(body.get("customer_id") or 0)
+                direction = "purchase" if (body.get("direction") == "purchase") else "sale"
+                fyear = int(body.get("fiscal_year") or 2025)
+                amount = int(round(float(body.get("amount") or 0)))
+                note = (body.get("note") or "").strip()
+                if cid <= 0 or fyear < 2000 or fyear > 2100:
+                    return self._send_json({"error": "Thiếu đối tượng hoặc năm tài chính không hợp lệ"}, status=400)
+                with get_conn() as conn:
+                    if amount == 0 and not note:
+                        conn.execute(
+                            "DELETE FROM opening_balances WHERE customer_id = ? AND direction = ? AND fiscal_year = ?",
+                            (cid, direction, fyear),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO opening_balances (customer_id, direction, fiscal_year, amount, note, updated_at)
+                            VALUES (?, ?, ?, ?, ?, datetime('now', 'localtime'))
+                            ON CONFLICT(customer_id, direction, fiscal_year)
+                            DO UPDATE SET amount = excluded.amount, note = excluded.note, updated_at = excluded.updated_at
+                            """,
+                            (cid, direction, fyear, amount, note),
+                        )
+                return self._send_json({"ok": True, "customer_id": cid, "direction": direction, "fiscal_year": fyear, "amount": amount})
 
             if path == "/api/ledger/note":
                 body = self._read_json_body()
@@ -1114,7 +1156,42 @@ class AppHandler(BaseHTTPRequestHandler):
                 """,
                 params,
             ).fetchall()
-        self._send_json([dict(r) for r in rows])
+
+            # Trừ thêm phần đã thanh toán bằng Tiền mặt / Bù trừ (manual_payments) theo FIFO từng KH/NCC
+            mp_where = "WHERE substr(pay_date, 1, 4) = ?" if (yr and yr.isdigit()) else ""
+            mp_params = [yr] if (yr and yr.isdigit()) else []
+            mp_rows = conn.execute(
+                f"""
+                SELECT customer_id, COALESCE(direction, 'sale') AS direction, SUM(amount) AS tot
+                FROM manual_payments
+                {mp_where}
+                GROUP BY customer_id, COALESCE(direction, 'sale')
+                """,
+                mp_params,
+            ).fetchall()
+            mp_avail: dict[tuple, int] = {
+                (r["customer_id"], r["direction"]): int(r["tot"] or 0)
+                for r in mp_rows
+            }
+
+        out = []
+        for r in rows:
+            d = dict(r)
+            cid = d.get("customer_id")
+            dir_val = d.get("direction") or "sale"
+            rec_settled = int(d.get("settled_amount") or 0)
+            tot_amt = int(d.get("total_amount") or 0)
+            rem = tot_amt - rec_settled
+            if cid and rem > 0:
+                avail = mp_avail.get((cid, dir_val), 0)
+                if avail >= rem - 1000:
+                    mp_avail[(cid, dir_val)] = max(0, avail - rem)
+                    continue
+                elif avail > 0:
+                    d["settled_amount"] = rec_settled + avail
+                    mp_avail[(cid, dir_val)] = 0
+            out.append(d)
+        self._send_json(out)
 
     def _handle_list_all_bank(self, qs: dict | None = None):
         yr = ((qs or {}).get("year", [""])[0] or "").strip()

@@ -1018,7 +1018,7 @@
               <span>Chỉ hiện Khách hàng có phát sinh (HĐ hoặc CK)</span>
             </label>
             <label id="wrap-cust-opening" style="display:none;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#0e7490;">
-              <input type="checkbox" id="chk-cust-opening" onchange="loadCustomerLedger()" />
+              <input type="checkbox" id="chk-cust-opening" checked onchange="loadCustomerLedger()" />
               <span>Cộng nợ đầu kỳ từ năm trước</span>
             </label>
             <select id="filter-ledger-status" onchange="resetPageAndRender('ledger', renderCustomerLedger)">
@@ -1047,10 +1047,11 @@
                 <th>Tên NH / Alias đã gắn</th>
                 <th class="num">Số HĐ</th>
                 <th class="num">Số lần CK</th>
+                <th class="num">Dư đầu kỳ</th>
                 <th class="num">Tổng xuất HĐ</th>
                 <th class="num">Đã thu (+khác)</th>
                 <th class="num">Làm tròn</th>
-                <th class="num">Công nợ phải thu</th>
+                <th class="num">Dư cuối kỳ (Phải thu)</th>
                 <th>Chi tiết</th>
               </tr>
             </thead>
@@ -1113,7 +1114,7 @@
               <span>Chỉ hiện Nhà cung cấp có phát sinh (HĐ hoặc CK)</span>
             </label>
             <label id="wrap-sup-opening" style="display:none;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#0e7490;">
-              <input type="checkbox" id="chk-sup-opening" onchange="loadSupplierLedger()" />
+              <input type="checkbox" id="chk-sup-opening" checked onchange="loadSupplierLedger()" />
               <span>Cộng nợ đầu kỳ từ năm trước</span>
             </label>
             <select id="filter-sup-ledger-status" onchange="resetPageAndRender('supledger', renderSupplierLedger)">
@@ -1142,10 +1143,11 @@
                 <th>Tên NH / TK đã gắn</th>
                 <th class="num">Số HĐ Đầu vào</th>
                 <th class="num">Số lần chi NH</th>
+                <th class="num">Dư đầu kỳ</th>
                 <th class="num">Tổng HĐ đầu vào</th>
                 <th class="num">Đã chi (+khác)</th>
                 <th class="num">Làm tròn</th>
-                <th class="num">Phải trả NCC còn lại</th>
+                <th class="num">Dư cuối kỳ (Phải trả NCC)</th>
                 <th>Chi tiết</th>
               </tr>
             </thead>
@@ -1616,6 +1618,48 @@
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('modal-inv-items')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Edit Opening Balance per Fiscal Year -->
+  <div id="modal-opening-balance" class="modal-backdrop">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-header">
+        <h3 id="modal-ob-title">Nhập Số Dư Đầu Kỳ</h3>
+        <button class="btn btn-sm" onclick="closeModal('modal-opening-balance')">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="ob-customer-id" />
+        <input type="hidden" id="ob-direction" />
+        <div style="margin-bottom:10px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+          <strong id="ob-party-name"></strong>
+        </div>
+        <div class="form-row">
+          <label>Năm tài chính (Đầu kỳ ngày 01/01/...)</label>
+          <select id="ob-fiscal-year">
+            <option value="2025">Năm 2025 (Đầu kỳ 01/01/2025)</option>
+            <option value="2026">Năm 2026 (Đầu kỳ 01/01/2026)</option>
+            <option value="2027">Năm 2027 (Đầu kỳ 01/01/2027)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label id="ob-amount-label">Số dư đầu kỳ (VNĐ)</label>
+          <input type="number" id="ob-amount" placeholder="VD: 5000000 (dương = còn nợ, âm = ứng trước)" onkeydown="if(event.key==='Enter') saveOpeningBalance()" />
+          <div class="muted" id="ob-amount-hint" style="margin-top:4px;font-size:12px;">
+            • Nhập số <strong>dương (+)</strong> nếu còn nợ đầu kỳ.<br/>
+            • Nhập số <strong>âm (-)</strong> nếu đã ứng trước / cọc từ năm trước.<br/>
+            • Nhập <strong>0</strong> để xóa số dư đầu kỳ thủ công (năm 2026 trở đi sẽ tự kết chuyển từ cuối năm trước).
+          </div>
+        </div>
+        <div class="form-row">
+          <label>Ghi chú đầu kỳ (tùy chọn)</label>
+          <input type="text" id="ob-note" placeholder="VD: Số dư chuyển từ năm 2024 sang..." onkeydown="if(event.key==='Enter') saveOpeningBalance()" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" onclick="closeModal('modal-opening-balance')">Hủy</button>
+        <button class="btn btn-primary" onclick="saveOpeningBalance()">💾 Lưu Dư Đầu Kỳ</button>
       </div>
     </div>
   </div>
@@ -3132,9 +3176,11 @@
         const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
         return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
       });
+      const sumOpen = filtered.reduce((acc, x) => acc + (x.opening_balance || 0), 0);
       const sumDebt = filtered.reduce((acc, x) => acc + Math.max(0, x.balance || 0), 0);
       const sumEl = document.getElementById("cust-ledger-summary");
-      if (sumEl) sumEl.textContent = `${filtered.length} khách hàng • Tổng phải thu còn lại: ${fmtMoney(sumDebt)}`;
+      const yrLabel = state.activeYear ? `Năm ${state.activeYear} • ` : "";
+      if (sumEl) sumEl.textContent = `${yrLabel}${filtered.length} KH • Đầu kỳ: ${fmtMoney(sumOpen)} • Cuối kỳ còn nợ: ${fmtMoney(sumDebt)}`;
 
       const tbody = document.getElementById("tbody-ledger");
       const { slice, start } = paginateList("ledger", filtered, "pg-ledger", renderCustomerLedger);
@@ -3152,12 +3198,14 @@
             hint += `<div style="margin-top:8px;">💡 Có <strong>${hiddenCustHits.length} khách hàng</strong> trong danh bạ chưa có HĐ/CK phát sinh — <button class="btn btn-sm" onclick="document.getElementById('chk-only-invoiced').checked=false; loadCustomerLedger();">Bỏ tích "Chỉ hiện KH có phát sinh" để xem</button></div>`;
           }
         }
-        tbody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ khách hàng phù hợp.${hint}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ khách hàng phù hợp.${hint}</td></tr>`;
         return;
       }
       tbody.innerHTML = slice.map((c, idx) => {
         const balColor = c.balance > 0 ? "#b91c1c" : (c.balance < 0 ? "#0e7490" : "#047857");
         const balBadge = c.balance > 0 ? "Còn nợ" : (c.balance < 0 ? "Trả dư / Ứng trước" : "Đã tất toán");
+        const opVal = c.opening_balance || 0;
+        const opColor = opVal > 0 ? "#b45309" : (opVal < 0 ? "#0e7490" : "#64748b");
         const aliasChips = (c.aliases || []).map(a =>
           `<div class="muted">• <strong>${esc(a.alias_name || a.bank_account)}</strong>${a.note ? ` (${esc(a.note)})` : ""}</div>`
         ).join("");
@@ -3172,7 +3220,11 @@
           <td>${aliasChips || `<span class="muted">Giống tên HĐ</span>`}</td>
           <td class="num">${c.invoice_count}</td>
           <td class="num">${c.bank_tx_count}</td>
-          <td class="num">${fmtMoney(c.total_invoiced)}${c.opening_balance ? `<div class="muted">Đầu kỳ: ${fmtMoney(c.opening_balance)}</div>` : ""}${c.total_bank_refund ? `<div class="muted" style="color:#0369a1;">↩️ Thu hoàn NH: ${fmtMoney(c.total_bank_refund)}</div>` : ""}</td>
+          <td class="num" style="white-space:nowrap;">
+            <span style="color:${opColor};font-weight:${opVal ? 600 : 400};">${fmtMoney(opVal)}</span>
+            <button class="btn btn-sm" style="padding:1px 5px;margin-left:3px;font-size:11px;" title="Nhập / sửa số dư đầu kỳ" onclick="openOpeningModal(${c.customer_id}, 'sale', '${esc(c.canonical_name).replace(/'/g, "\\'")}', ${opVal})">✏️</button>
+          </td>
+          <td class="num">${fmtMoney(c.total_invoiced)}${c.total_bank_refund ? `<div class="muted" style="color:#0369a1;">↩️ Chi hoàn NH: ${fmtMoney(c.total_bank_refund)}</div>` : ""}</td>
           <td class="num">${fmtMoney(c.total_bank_received + c.total_manual_paid)}</td>
           <td class="num">${Number(c.rounding_diff).toLocaleString("vi-VN")} đ</td>
           <td class="num" style="color:${balColor};">
@@ -3219,9 +3271,11 @@
         const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
         return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
       });
+      const sumOpen = filtered.reduce((acc, x) => acc + (x.opening_balance || 0), 0);
       const sumDebt = filtered.reduce((acc, x) => acc + Math.max(0, x.balance || 0), 0);
       const sumEl = document.getElementById("sup-ledger-summary");
-      if (sumEl) sumEl.textContent = `${filtered.length} nhà cung cấp • Tổng phải trả còn lại: ${fmtMoney(sumDebt)}`;
+      const yrLabel = state.activeYear ? `Năm ${state.activeYear} • ` : "";
+      if (sumEl) sumEl.textContent = `${yrLabel}${filtered.length} NCC • Đầu kỳ: ${fmtMoney(sumOpen)} • Cuối kỳ phải trả: ${fmtMoney(sumDebt)}`;
 
       const tbody = document.getElementById("tbody-sup-ledger");
       const { slice, start } = paginateList("supledger", filtered, "pg-supledger", renderSupplierLedger);
@@ -3239,12 +3293,14 @@
             hint += `<div style="margin-top:8px;">💡 Có <strong>${hiddenSupHits.length} nhà cung cấp</strong> trong danh bạ chưa phát sinh HĐ/CK — <button class="btn btn-sm" onclick="document.getElementById('chk-only-sup-invoiced').checked=false; loadSupplierLedger();">Bỏ tích "Chỉ hiện NCC có phát sinh" để xem</button></div>`;
           }
         }
-        tbody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ nhà cung cấp phù hợp.${hint}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ nhà cung cấp phù hợp.${hint}</td></tr>`;
         return;
       }
       tbody.innerHTML = slice.map((c, idx) => {
         const balColor = c.balance > 0 ? "#b91c1c" : (c.balance < 0 ? "#0e7490" : "#047857");
         const balBadge = c.balance > 0 ? "Còn phải trả NCC" : (c.balance < 0 ? "Trả dư / Cọc NCC" : "Đã tất toán");
+        const opVal = c.opening_balance || 0;
+        const opColor = opVal > 0 ? "#b45309" : (opVal < 0 ? "#0e7490" : "#64748b");
         const aliasChips = (c.aliases || []).map(a =>
           `<div class="muted">• <strong>${esc(a.alias_name || a.bank_account)}</strong>${a.note ? ` (${esc(a.note)})` : ""}</div>`
         ).join("");
@@ -3259,7 +3315,11 @@
           <td>${aliasChips || `<span class="muted">Giống tên HĐ</span>`}</td>
           <td class="num">${c.invoice_count}</td>
           <td class="num">${c.bank_tx_count}</td>
-          <td class="num">${fmtMoney(c.total_invoiced)}${c.opening_balance ? `<div class="muted">Đầu kỳ: ${fmtMoney(c.opening_balance)}</div>` : ""}${c.total_bank_refund ? `<div class="muted" style="color:#0369a1;">↩️ Thu hoàn NH: ${fmtMoney(c.total_bank_refund)}</div>` : ""}</td>
+          <td class="num" style="white-space:nowrap;">
+            <span style="color:${opColor};font-weight:${opVal ? 600 : 400};">${fmtMoney(opVal)}</span>
+            <button class="btn btn-sm" style="padding:1px 5px;margin-left:3px;font-size:11px;" title="Nhập / sửa số dư đầu kỳ" onclick="openOpeningModal(${c.customer_id}, 'purchase', '${esc(c.canonical_name).replace(/'/g, "\\'")}', ${opVal})">✏️</button>
+          </td>
+          <td class="num">${fmtMoney(c.total_invoiced)}${c.total_bank_refund ? `<div class="muted" style="color:#0369a1;">↩️ Thu hoàn NH: ${fmtMoney(c.total_bank_refund)}</div>` : ""}</td>
           <td class="num">${fmtMoney(c.total_bank_received + c.total_manual_paid)}</td>
           <td class="num">${Number(c.rounding_diff).toLocaleString("vi-VN")} đ</td>
           <td class="num" style="color:${balColor};">
@@ -3272,6 +3332,46 @@
           </td>
         </tr>`;
       }).join("");
+    }
+
+    function openOpeningModal(cid, direction, partyName, currentVal) {
+      const isPur = direction === "purchase";
+      document.getElementById("ob-customer-id").value = cid;
+      document.getElementById("ob-direction").value = direction;
+      document.getElementById("modal-ob-title").textContent = isPur ? "Nhập Số Dư Đầu Kỳ — Nhà Cung Cấp" : "Nhập Số Dư Đầu Kỳ — Khách Hàng";
+      document.getElementById("ob-party-name").textContent = partyName;
+      const defaultYr = (state.activeYear && /^\d{4}$/.test(state.activeYear)) ? state.activeYear : "2025";
+      const yrSel = document.getElementById("ob-fiscal-year");
+      if (![...yrSel.options].some(o => o.value === defaultYr)) {
+        const opt = document.createElement("option");
+        opt.value = defaultYr;
+        opt.textContent = `Năm ${defaultYr} (Đầu kỳ 01/01/${defaultYr})`;
+        yrSel.appendChild(opt);
+      }
+      yrSel.value = defaultYr;
+      document.getElementById("ob-amount-label").textContent = isPur
+        ? "Số dư đầu kỳ Phải trả NCC (VNĐ)"
+        : "Số dư đầu kỳ Phải thu KH (VNĐ)";
+      document.getElementById("ob-amount").value = currentVal || 0;
+      document.getElementById("ob-note").value = "";
+      openModal("modal-opening-balance");
+      setTimeout(() => { const el = document.getElementById("ob-amount"); el.focus(); el.select(); }, 50);
+    }
+
+    async function saveOpeningBalance() {
+      const cid = Number(document.getElementById("ob-customer-id").value || 0);
+      const direction = document.getElementById("ob-direction").value || "sale";
+      const fyear = Number(document.getElementById("ob-fiscal-year").value || 2025);
+      const amount = Number(document.getElementById("ob-amount").value || 0);
+      const note = document.getElementById("ob-note").value.trim();
+      await api("/api/ledger/opening-balance", {
+        method: "POST",
+        body: JSON.stringify({ customer_id: cid, direction, fiscal_year: fyear, amount, note }),
+      });
+      closeModal("modal-opening-balance");
+      toast(`Đã lưu số dư đầu kỳ năm ${fyear}!`);
+      if (direction === "purchase") await loadSupplierLedger();
+      else await loadCustomerLedger();
     }
 
     function fmtQty(n) {

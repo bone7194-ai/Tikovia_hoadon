@@ -30,7 +30,51 @@ def _compute_opening_balance(
     status_sql_i: str,
     status_sql_b: str,
     include_opp_bank: bool = False,
-) -> int:
+) -> tuple[int, str, str]:
+    """
+    Return (opening_amount, effective_opening_date, opening_note).
+    Supports manual opening_balances per fiscal_year (e.g. 2025) AND automatic carryover into later years (e.g. 2026).
+    """
+    if not cutoff_date:
+        # "Tất cả" mode: pick earliest explicit manual opening balance if any (e.g. 2025)
+        ob_row = conn.execute(
+            """
+            SELECT fiscal_year, amount, note FROM opening_balances
+            WHERE customer_id = ? AND direction = ?
+            ORDER BY fiscal_year ASC LIMIT 1
+            """,
+            (cid, dir_val),
+        ).fetchone()
+        if ob_row and (ob_row["amount"] or 0) != 0:
+            yr_s = str(ob_row["fiscal_year"])
+            return int(ob_row["amount"]), f"{yr_s}-01-01", (ob_row["note"] or f"Số dư đầu kỳ năm {yr_s}")
+        return 0, "", ""
+
+    cutoff_yr = int(cutoff_date[:4]) if len(cutoff_date) >= 4 and cutoff_date[:4].isdigit() else 9999
+    ob_row = conn.execute(
+        """
+        SELECT fiscal_year, amount, note FROM opening_balances
+        WHERE customer_id = ? AND direction = ? AND fiscal_year <= ?
+        ORDER BY fiscal_year DESC LIMIT 1
+        """,
+        (cid, dir_val, cutoff_yr),
+    ).fetchone()
+
+    base_amt = 0
+    anchor_date = ""
+    base_note = ""
+    if ob_row:
+        base_amt = int(ob_row["amount"] or 0)
+        anchor_date = f"{ob_row['fiscal_year']}-01-01"
+        base_note = (ob_row["note"] or "").strip()
+        if anchor_date == cutoff_date:
+            return base_amt, cutoff_date, base_note or f"Số dư đầu kỳ năm {ob_row['fiscal_year']}"
+
+    lo_sql_i = "AND invoice_date >= ?" if anchor_date else ""
+    lo_sql_b = "AND b.tx_date >= ?" if anchor_date else ""
+    lo_sql_m = "AND pay_date >= ?" if anchor_date else ""
+    lo_p = [anchor_date] if anchor_date else []
+
     inv_prev = conn.execute(
         f"""
         SELECT COALESCE(SUM(total_amount), 0)
@@ -38,10 +82,11 @@ def _compute_opening_balance(
         WHERE customer_id = ?
           AND COALESCE(direction, 'sale') = ?
           AND {VALID_INVOICE_STATUS_SQL}
+          {lo_sql_i}
           AND invoice_date < ?
           {status_sql_i}
         """,
-        (cid, dir_val, cutoff_date),
+        [cid, dir_val, *lo_p, cutoff_date],
     ).fetchone()[0]
     bank_prev = conn.execute(
         f"""
@@ -54,11 +99,12 @@ def _compute_opening_balance(
             WHERE b.tx_category = ?
               AND b.{amt_col} > 0
               AND (b.customer_id = ? OR i.customer_id = ?)
+              {lo_sql_b}
               AND b.tx_date < ?
               {status_sql_b}
         ) distinct_b
         """,
-        (dir_val, tx_cat, cid, cid, cutoff_date),
+        [dir_val, tx_cat, cid, cid, *lo_p, cutoff_date],
     ).fetchone()[0]
     opp_prev = 0
     if include_opp_bank:
@@ -72,6 +118,7 @@ def _compute_opening_balance(
             WHERE b.tx_category = ?
               AND b.{opp_col} > 0
               AND b.customer_id = ?
+              {lo_sql_b}
               AND b.tx_date < ?
               AND NOT EXISTS (
                   SELECT 1 FROM reconciliations r
@@ -80,7 +127,7 @@ def _compute_opening_balance(
               )
               {status_sql_b}
             """,
-            (opp_cat, cid, cutoff_date, opp_dir),
+            [opp_cat, cid, *lo_p, cutoff_date, opp_dir],
         ).fetchone()[0]
     diff_prev = conn.execute(
         f"""
@@ -90,22 +137,26 @@ def _compute_opening_balance(
         WHERE i.customer_id = ?
           AND COALESCE(i.direction, 'sale') = ?
           AND ABS(r.diff_amount) <= 1000
+          {"AND i.invoice_date >= ?" if anchor_date else ""}
           AND i.invoice_date < ?
           {status_sql_i.replace('ledger_status', 'i.ledger_status')}
         """,
-        (cid, dir_val, cutoff_date),
+        [cid, dir_val, *lo_p, cutoff_date],
     ).fetchone()[0]
     man_prev = conn.execute(
-        """
+        f"""
         SELECT COALESCE(SUM(amount), 0)
         FROM manual_payments
         WHERE customer_id = ?
           AND COALESCE(direction, 'sale') = ?
+          {lo_sql_m}
           AND pay_date < ?
         """,
-        (cid, dir_val, cutoff_date),
+        [cid, dir_val, *lo_p, cutoff_date],
     ).fetchone()[0]
-    return int(inv_prev + opp_prev - bank_prev - man_prev - diff_prev)
+    total_open = int(base_amt + inv_prev + opp_prev - bank_prev - man_prev - diff_prev)
+    cutoff_vn = f"{cutoff_date[8:10]}/{cutoff_date[5:7]}/{cutoff_date[0:4]}" if len(cutoff_date) >= 10 else cutoff_date
+    return total_open, cutoff_date, base_note or f"Kết chuyển số dư từ trước {cutoff_vn}"
 
 
 def get_customer_ledger_summary(
@@ -176,14 +227,13 @@ def get_customer_ledger_summary(
                 [cid, dir_val, *yp_inv],
             ).fetchone()
 
-            opening_bal = (
-                _compute_opening_balance(
+            if include_opening or not opening_cutoff:
+                opening_bal, _, _ = _compute_opening_balance(
                     conn, cid, dir_val, tx_cat, amt_col, opening_cutoff, status_sql_i, status_sql_b,
                     include_opp_bank=include_opp,
                 )
-                if (opening_cutoff and include_opening)
-                else 0
-            )
+            else:
+                opening_bal = 0
 
             bank_row = conn.execute(
                 f"""
@@ -440,14 +490,13 @@ def get_customer_ledger_detail(
             [customer_id, dir_val, *yp_man],
         ).fetchall()
 
-        opening_bal = (
-            _compute_opening_balance(
+        if include_opening or not opening_cutoff:
+            opening_bal, eff_open_date, eff_open_note = _compute_opening_balance(
                 conn, customer_id, dir_val, tx_cat, amt_col, opening_cutoff, status_sql_i, status_sql_b,
                 include_opp_bank=include_opp,
             )
-            if (opening_cutoff and include_opening)
-            else 0
-        )
+        else:
+            opening_bal, eff_open_date, eff_open_note = 0, "", ""
 
         # Fetch invoice_items for all invoices of this party
         inv_ids = [inv["id"] for inv in invoices]
@@ -463,23 +512,23 @@ def get_customer_ledger_detail(
 
         # Build unified chronological ledger events with running balance
         events: list[dict[str, Any]] = []
-        if opening_cutoff and include_opening and opening_bal != 0:
-            cutoff_vn = f"{opening_cutoff[8:10]}/{opening_cutoff[5:7]}/{opening_cutoff[0:4]}" if len(opening_cutoff) >= 10 else opening_cutoff
+        if opening_bal != 0 and eff_open_date:
+            cutoff_vn = f"{eff_open_date[8:10]}/{eff_open_date[5:7]}/{eff_open_date[0:4]}" if len(eff_open_date) >= 10 else eff_open_date
             events.append(
                 {
-                    "sort_dt": f"{opening_cutoff} 00:00:00",
-                    "date": opening_cutoff,
+                    "sort_dt": f"{eff_open_date} 00:00:00",
+                    "date": eff_open_date,
                     "kind": "opening",
                     "direction": dir_val,
                     "ref": f"ĐK-{cutoff_vn}",
-                    "description": f"Số dư đầu kỳ trước ngày {cutoff_vn}",
+                    "description": f"Số dư đầu kỳ ngày {cutoff_vn}",
                     "party_kind": "Đầu kỳ",
                     "party_name": cust["canonical_name"],
                     "party_tax": cust["tax_code"] or "",
                     "bank_sender": "",
                     "debit": opening_bal if opening_bal > 0 else 0,
                     "credit": abs(opening_bal) if opening_bal < 0 else 0,
-                    "note": f"Chuyển số dư từ trước {cutoff_vn}",
+                    "note": eff_open_note or f"Chuyển số dư từ trước {cutoff_vn}",
                 }
             )
         for inv in invoices:
