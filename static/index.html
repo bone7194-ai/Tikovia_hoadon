@@ -1031,6 +1031,10 @@
               <input type="checkbox" id="chk-only-invoiced" checked onchange="loadCustomerLedger()" />
               <span>Chỉ hiện Khách hàng có phát sinh (HĐ hoặc CK)</span>
             </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#b45309;">
+              <input type="checkbox" id="chk-cust-draft" onchange="loadCustomerLedger()" />
+              <span>Tính cả Nháp (chưa chốt)</span>
+            </label>
             <label id="wrap-cust-opening" style="display:none;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#0e7490;">
               <input type="checkbox" id="chk-cust-opening" checked onchange="loadCustomerLedger()" />
               <span>Cộng nợ đầu kỳ từ năm trước</span>
@@ -1126,6 +1130,10 @@
             <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
               <input type="checkbox" id="chk-only-sup-invoiced" checked onchange="loadSupplierLedger()" />
               <span>Chỉ hiện Nhà cung cấp có phát sinh (HĐ hoặc CK)</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#b45309;">
+              <input type="checkbox" id="chk-sup-draft" onchange="loadSupplierLedger()" />
+              <span>Tính cả Nháp (chưa chốt)</span>
             </label>
             <label id="wrap-sup-opening" style="display:none;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#0e7490;">
               <input type="checkbox" id="chk-sup-opening" checked onchange="loadSupplierLedger()" />
@@ -3332,10 +3340,11 @@
       const w1 = document.getElementById("wrap-cust-opening");
       if (w1) w1.style.display = (state.activeYear || dFrom) ? "inline-flex" : "none";
       const incOp = Boolean((state.activeYear || dFrom) && document.getElementById("chk-cust-opening")?.checked);
+      const incDraft = Boolean(document.getElementById("chk-cust-draft")?.checked);
       const yrQ = state.activeYear ? `&year=${encodeURIComponent(state.activeYear)}` : "";
       const dfQ = dFrom ? `&date_from=${encodeURIComponent(dFrom)}` : "";
       const dtQ = dTo ? `&date_to=${encodeURIComponent(dTo)}` : "";
-      state.customerLedger = await api(`/api/ledger?only_with_invoices=${onlyInv}&direction=sale${yrQ}${dfQ}${dtQ}&include_opening=${incOp}`);
+      state.customerLedger = await api(`/api/ledger?only_with_invoices=${onlyInv}&direction=sale${yrQ}${dfQ}${dtQ}&include_opening=${incOp}&include_draft=${incDraft}`);
       document.getElementById("badge-ledger").textContent = state.customerLedger.length;
       state.pages.ledger = 1;
       renderCustomerLedger();
@@ -3427,10 +3436,11 @@
       const w2 = document.getElementById("wrap-sup-opening");
       if (w2) w2.style.display = (state.activeYear || dFrom) ? "inline-flex" : "none";
       const incOp = Boolean((state.activeYear || dFrom) && document.getElementById("chk-sup-opening")?.checked);
+      const incDraft = Boolean(document.getElementById("chk-sup-draft")?.checked);
       const yrQ = state.activeYear ? `&year=${encodeURIComponent(state.activeYear)}` : "";
       const dfQ = dFrom ? `&date_from=${encodeURIComponent(dFrom)}` : "";
       const dtQ = dTo ? `&date_to=${encodeURIComponent(dTo)}` : "";
-      state.supplierLedger = await api(`/api/ledger?only_with_invoices=${onlyInv}&direction=purchase${yrQ}${dfQ}${dtQ}&include_opening=${incOp}`);
+      state.supplierLedger = await api(`/api/ledger?only_with_invoices=${onlyInv}&direction=purchase${yrQ}${dfQ}${dtQ}&include_opening=${incOp}&include_draft=${incDraft}`);
       document.getElementById("badge-supplier-ledger").textContent = state.supplierLedger.length;
       state.pages.supledger = 1;
       renderSupplierLedger();
@@ -3673,10 +3683,11 @@
       const dFrom = document.getElementById(isPur ? "sup-date-from" : "cust-date-from")?.value || "";
       const dTo = document.getElementById(isPur ? "sup-date-to" : "cust-date-to")?.value || "";
       const incOp = Boolean((state.activeYear || dFrom) && document.getElementById(isPur ? "chk-sup-opening" : "chk-cust-opening")?.checked);
+      const incDraft = Boolean(document.getElementById(isPur ? "chk-sup-draft" : "chk-cust-draft")?.checked);
       const yrQ = state.activeYear ? `&year=${encodeURIComponent(state.activeYear)}` : "";
       const dfQ = dFrom ? `&date_from=${encodeURIComponent(dFrom)}` : "";
       const dtQ = dTo ? `&date_to=${encodeURIComponent(dTo)}` : "";
-      const d = await api(`/api/ledger/${cid}?direction=${isPur ? "purchase" : "sale"}${yrQ}${dfQ}${dtQ}&include_opening=${incOp}`);
+      const d = await api(`/api/ledger/${cid}?direction=${isPur ? "purchase" : "sale"}${yrQ}${dfQ}${dtQ}&include_opening=${incOp}&include_draft=${incDraft}`);
       const card = document.getElementById(isPur ? "sup-ledger-detail-card" : "ledger-detail-card");
       card.style.display = "block";
       document.getElementById(isPur ? "sup-ledger-detail-title" : "ledger-detail-title").textContent =

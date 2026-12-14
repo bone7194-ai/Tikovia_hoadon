@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v40"
+APP_VERSION = "2026-12-14-v41"
 
 from db import (
     BASE_DIR,
@@ -249,6 +249,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 direction = qs.get("direction", ["sale"])[0]
                 yr = qs.get("year", [""])[0]
                 inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                inc_draft = qs.get("include_draft", ["false"])[0].lower() == "true"
                 d_from = qs.get("date_from", [""])[0]
                 d_to = qs.get("date_to", [""])[0]
                 return self._send_json(
@@ -257,6 +258,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         direction=direction,
                         year=yr,
                         include_opening=inc_op,
+                        include_draft=inc_draft,
                         date_from=d_from,
                         date_to=d_to,
                     )
@@ -266,6 +268,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 direction = qs.get("direction", ["sale"])[0]
                 yr = qs.get("year", [""])[0]
                 inc_op = qs.get("include_opening", ["false"])[0].lower() == "true"
+                inc_draft = qs.get("include_draft", ["false"])[0].lower() == "true"
                 d_from = qs.get("date_from", [""])[0]
                 d_to = qs.get("date_to", [""])[0]
                 return self._send_json(
@@ -274,6 +277,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         direction=direction,
                         year=yr,
                         include_opening=inc_op,
+                        include_draft=inc_draft,
                         date_from=d_from,
                         date_to=d_to,
                     )
@@ -371,6 +375,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 force_dir = self.headers.get("X-Force-Direction", "").strip()
                 lstatus = self.headers.get("X-Ledger-Status", "draft").strip() or "draft"
                 res = import_parsed_data(fname, raw, force_direction=force_dir or None, ledger_status=lstatus)
+                with get_conn() as conn:
+                    res["aliases_resolved"] = resolve_bank_customers(conn)
                 return self._send_json(res)
 
             if path == "/api/import/mapped":
@@ -385,6 +391,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 parsed = parse_rows_with_explicit_mapping(rows, doc_type, header_row, col_map)
                 force_dir = "purchase" if doc_type == "invoice_purchase" else ("sale" if doc_type == "invoice_sale" else None)
                 res = save_parsed_records(fname, parsed, import_mode="mapped", force_direction=force_dir, ledger_status=lstatus)
+                with get_conn() as conn:
+                    res["aliases_resolved"] = resolve_bank_customers(conn)
                 return self._send_json(res)
 
             if path == "/api/settings":
@@ -406,6 +414,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 batch_ids = [int(x) for x in body.get("batch_ids", [])]
                 res = set_batches_ledger_status(batch_ids, "posted")
+                with get_conn() as conn:
+                    res["aliases_resolved"] = resolve_bank_customers(conn)
                 return self._send_json(res)
 
             if path == "/api/imports/unpost":
