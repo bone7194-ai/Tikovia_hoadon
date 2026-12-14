@@ -1525,7 +1525,10 @@
               <strong>💾 Bản Sao Lưu An Toàn (Tự động lưu trong <code>data/backups/</code>)</strong>
               <div class="muted">Hệ thống tự động tạo bản sao lưu trước khi nâng cấp phần mềm hoặc trước khi xóa dữ liệu.</div>
             </div>
-            <button class="btn btn-sm btn-success" onclick="createBackupNow()">💾 Sao lưu ngay</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" onclick="window.location.href='/api/backups/download'" title="Tải toàn bộ dữ liệu mới nhất (1 file .db duy nhất, đã gộp đủ dữ liệu)">⬇️ Tải file dữ liệu (.db) về máy</button>
+              <button class="btn btn-sm btn-success" onclick="createBackupNow()">💾 Sao lưu ngay</button>
+            </div>
           </div>
           <div class="table-wrap" style="max-height:190px;">
             <table>

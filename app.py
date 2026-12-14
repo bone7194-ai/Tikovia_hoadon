@@ -4,19 +4,23 @@ import json
 import mimetypes
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from datetime import datetime
 import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v30"
+APP_VERSION = "2026-12-14-v31"
 
 from db import (
     BASE_DIR,
+    DB_PATH,
     init_db,
     get_conn,
     normalize_nfc,
@@ -202,6 +206,26 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._send_json(list_import_batches(year=yr))
             if path == "/api/backups":
                 return self._send_json(list_db_backups())
+            if path == "/api/backups/download":
+                # Tạo bản snapshot SQLite online an toàn (tự gộp toàn bộ WAL) để tải 1 file .db duy nhất
+                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                tmp_fd, tmp_path = tempfile.mkstemp(suffix=".db")
+                os.close(tmp_fd)
+                try:
+                    with sqlite3.connect(DB_PATH) as src, sqlite3.connect(tmp_path) as dst:
+                        src.backup(dst)
+                    with open(tmp_path, "rb") as f:
+                        db_bytes = f.read()
+                finally:
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+                return self._send_bytes(
+                    db_bytes,
+                    "application/octet-stream",
+                    filename=f"reconcile_{ts}.db",
+                )
             if path == "/api/exclusions":
                 return self._send_json(list_exclusion_rules())
             if path == "/api/ledger/opening-balances":
