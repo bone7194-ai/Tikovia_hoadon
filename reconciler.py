@@ -1060,7 +1060,7 @@ def get_suggestions_for_bank_tx(bank_tx_id: int, tolerance: int = 50000) -> list
             ) r ON r.invoice_id = i.id
             WHERE COALESCE(i.direction, 'sale') = ?
               AND i.total_amount > 0
-              AND i.total_amount - COALESCE(r.settled, 0) > 0
+              AND COALESCE(r.settled, 0) = 0
               AND {VALID_INV_I_STATUS_SQL}
             ORDER BY i.invoice_date DESC, CAST(i.invoice_no AS INTEGER) DESC
             """,

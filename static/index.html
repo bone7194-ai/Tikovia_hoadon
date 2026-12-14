@@ -1315,7 +1315,7 @@
           <div style="font-weight:700;">Gợi ý hóa đơn phù hợp (tích chọn 1 hoặc nhiều hóa đơn):</div>
           <label style="font-size:12.5px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:#0369a1; font-weight:600;">
             <input type="checkbox" id="mm-show-all-inv" onchange="renderMatchModalRows()" />
-            Hiện cả HĐ đã khớp đủ (để ghép thêm GD thứ 2)
+            Hiện cả HĐ đã ghép (để ghép thêm GD thứ 2)
           </label>
         </div>
         <div style="margin-bottom:8px;">
@@ -3892,6 +3892,8 @@
       const pool = [];
       const seen = new Set();
       for (const s of sugs) {
+        const sMatched = (s.settled || 0) > 0 || (s.remaining_amount || 0) <= 0;
+        if (sMatched && !showAll) continue;
         seen.add(s.id);
         pool.push({
           ...s,
@@ -3903,9 +3905,11 @@
         if ((inv.direction || "sale") !== targetDir) continue;
         if (["cancelled", "replaced"].includes(inv.usage_status)) continue;
         if (seen.has(inv.id)) continue;
-        const rem = Math.max(0, (inv.total_amount || 0) - (inv.settled_amount || 0));
+        const settledAmt = inv.settled_amount || 0;
+        const rem = Math.max(0, (inv.total_amount || 0) - settledAmt);
+        const isMatched = settledAmt > 0 || rem <= 0;
         const isFull = rem <= 0;
-        if (isFull && !showAll && !q) continue;
+        if (isMatched && !showAll) continue;
         seen.add(inv.id);
         pool.push({
           ...inv,
@@ -3913,7 +3917,7 @@
           remaining_amount: rem,
           diff_vs_tx: rem - txAmt,
           is_fully_matched: isFull,
-          reason: isFull ? "Đã khớp đủ (ghép thêm GD)" : ((inv.settled_amount || 0) > 0 ? "Khớp 1 phần" : "Chưa khớp"),
+          reason: isFull ? "Đã khớp đủ (ghép thêm GD)" : (settledAmt > 0 ? "Đã ghép 1 phần" : "Chưa ghép"),
         });
       }
 
@@ -3924,7 +3928,7 @@
 
       const tbody = document.getElementById("tbody-match-suggestions");
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:14px;">Không tìm thấy hóa đơn phù hợp. Thử tích "Hiện cả HĐ đã khớp đủ".</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:14px;">Không có hóa đơn chưa ghép phù hợp. Nếu muốn ghép thêm giao dịch thứ 2 vào HĐ cũ, tích "Hiện cả HĐ đã ghép".</td></tr>`;
         updateMatchSelectedSummary();
         return;
       }
