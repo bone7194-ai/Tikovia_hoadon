@@ -925,8 +925,11 @@ def save_parsed_records(
     lstatus = "posted" if ledger_status == "posted" else "draft"
     inv_inserted = 0
     inv_updated = 0
+    inv_skipped = 0
     bank_inserted = 0
     bank_skipped = 0
+    inv_dup_samples: list[str] = []
+    bank_dup_samples: list[str] = []
     customers_imported = 0
     aliases_imported = 0
     sale_cnt = 0
@@ -1034,66 +1037,55 @@ def save_parsed_records(
             ).fetchone()
             if existing:
                 inv_id = existing["id"]
-                conn.execute(
-                    """
-                    UPDATE invoices
-                    SET invoice_date = CASE WHEN ? != '' THEN ? ELSE invoice_date END,
-                        seller_name = CASE WHEN ? != '' THEN ? ELSE seller_name END,
-                        buyer_tax_code = CASE WHEN ? != '' THEN ? ELSE buyer_tax_code END,
-                        buyer_name = CASE WHEN ? != '' THEN ? ELSE buyer_name END,
-                        buyer_address = CASE WHEN ? != '' THEN ? ELSE buyer_address END,
-                        buyer_cccd = CASE WHEN ? != '' THEN ? ELSE buyer_cccd END,
-                        amount_before_tax = CASE WHEN ? != 0 THEN ? ELSE amount_before_tax END,
-                        tax_amount = CASE WHEN ? != 0 THEN ? ELSE tax_amount END,
-                        discount_amount = CASE WHEN ? != 0 THEN ? ELSE discount_amount END,
-                        total_amount = CASE WHEN ? != 0 THEN ? ELSE total_amount END,
-                        status = CASE WHEN ? != '' THEN ? ELSE status END,
-                        check_result = CASE WHEN ? != '' THEN ? ELSE check_result END,
-                        customer_id = COALESCE(customer_id, ?)
-                    WHERE id = ?
-                    """,
-                    (
-                        inv["invoice_date"], inv["invoice_date"],
-                        inv["seller_name"], inv["seller_name"],
-                        inv["buyer_tax_code"], inv["buyer_tax_code"],
-                        inv["buyer_name"], inv["buyer_name"],
-                        inv["buyer_address"], inv["buyer_address"],
-                        inv["buyer_cccd"], inv["buyer_cccd"],
-                        inv["amount_before_tax"], inv["amount_before_tax"],
-                        inv["tax_amount"], inv["tax_amount"],
-                        inv["discount_amount"], inv["discount_amount"],
-                        inv["total_amount"], inv["total_amount"],
-                        inv["status"], inv["status"],
-                        inv["check_result"], inv["check_result"],
-                        cust_id, inv_id,
-                    ),
-                )
-                inv_updated += 1
-            else:
-                cur_inv = conn.execute(
-                    """
-                    INSERT INTO invoices (
-                        direction, series, invoice_no, invoice_date, seller_tax_code, seller_name,
-                        buyer_tax_code, buyer_name, buyer_address, buyer_cccd,
-                        amount_before_tax, tax_amount, discount_amount, total_amount,
-                        status, check_result, customer_id, source_file, import_batch_id, ledger_status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        direction, inv["series"], inv["invoice_no"], inv["invoice_date"],
-                        inv["seller_tax_code"], inv["seller_name"], inv["buyer_tax_code"],
-                        inv["buyer_name"], inv["buyer_address"], inv["buyer_cccd"],
-                        inv["amount_before_tax"], inv["tax_amount"], inv["discount_amount"],
-                        inv["total_amount"], inv["status"], inv["check_result"],
-                        cust_id, filename, batch_id, lstatus, now_iso(),
-                    ),
-                )
-                inv_id = cur_inv.lastrowid
-                inv_inserted += 1
+                inv_skipped += 1
+                ref_lbl = f"{inv['series']}-{inv['invoice_no']}"
+                if len(inv_dup_samples) < 8 and ref_lbl not in inv_dup_samples:
+                    inv_dup_samples.append(ref_lbl)
+                # Chỉ bổ sung chi tiết hàng hóa nếu hóa đơn cũ chưa có dòng hàng hóa nào (tuyệt đối không nạp trùng hay ghi đè HĐ cũ)
+                inv_items = inv.get("items") or []
+                if inv_items:
+                    has_it = conn.execute("SELECT 1 FROM invoice_items WHERE invoice_id = ? LIMIT 1", (inv_id,)).fetchone()
+                    if not has_it:
+                        for lno, it in enumerate(inv_items, start=1):
+                            conn.execute(
+                                """
+                                INSERT INTO invoice_items (
+                                    invoice_id, line_no, item_nature, item_name, unit,
+                                    quantity, unit_price, tax_rate, amount, tax_amount, total_amount
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    inv_id, lno, it.get("item_nature", ""), it["item_name"], it.get("unit", ""),
+                                    it.get("quantity", 0.0), it.get("unit_price", 0.0), it.get("tax_rate", ""),
+                                    it.get("amount", 0), it.get("tax_amount", 0), it.get("total_amount", 0),
+                                ),
+                            )
+                            items_inserted += 1
+                continue
+
+            cur_inv = conn.execute(
+                """
+                INSERT INTO invoices (
+                    direction, series, invoice_no, invoice_date, seller_tax_code, seller_name,
+                    buyer_tax_code, buyer_name, buyer_address, buyer_cccd,
+                    amount_before_tax, tax_amount, discount_amount, total_amount,
+                    status, check_result, customer_id, source_file, import_batch_id, ledger_status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    direction, inv["series"], inv["invoice_no"], inv["invoice_date"],
+                    inv["seller_tax_code"], inv["seller_name"], inv["buyer_tax_code"],
+                    inv["buyer_name"], inv["buyer_address"], inv["buyer_cccd"],
+                    inv["amount_before_tax"], inv["tax_amount"], inv["discount_amount"],
+                    inv["total_amount"], inv["status"], inv["check_result"],
+                    cust_id, filename, batch_id, lstatus, now_iso(),
+                ),
+            )
+            inv_id = cur_inv.lastrowid
+            inv_inserted += 1
 
             inv_items = inv.get("items") or []
             if inv_items:
-                conn.execute("DELETE FROM invoice_items WHERE invoice_id = ?", (inv_id,))
                 for lno, it in enumerate(inv_items, start=1):
                     conn.execute(
                         """
@@ -1121,6 +1113,8 @@ def save_parsed_records(
                         (tx["explicit_invoice_ref"], tx.get("note", ""), existing["id"]),
                     )
                 bank_skipped += 1
+                if len(bank_dup_samples) < 8 and tx["tx_no"] not in bank_dup_samples:
+                    bank_dup_samples.append(tx["tx_no"])
                 continue
             conn.execute(
                 """
@@ -1160,12 +1154,16 @@ def save_parsed_records(
         "invoices_parsed": len(parsed["invoices"]),
         "invoices_inserted": inv_inserted,
         "invoices_updated": inv_updated,
+        "invoices_skipped_duplicate": inv_skipped,
+        "duplicate_invoice_samples": inv_dup_samples,
         "invoices_sale_count": sale_cnt,
         "invoices_purchase_count": purchase_cnt,
         "items_inserted": items_inserted,
         "bank_parsed": len(parsed["bank_transactions"]),
         "bank_inserted": bank_inserted,
         "bank_skipped_duplicate": bank_skipped,
+        "duplicate_bank_samples": bank_dup_samples,
+        "has_duplicates": (inv_skipped > 0 or bank_skipped > 0),
         "bank_auto_excluded": auto_excluded,
         "customers_imported": customers_imported,
         "aliases_imported": aliases_imported,

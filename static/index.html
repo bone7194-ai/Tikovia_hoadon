@@ -1886,10 +1886,31 @@
               </div>
             </div>`;
           } else {
-            html += `<div style="padding:8px; background:#ecfdf5; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
-              <strong>${esc(file.name)}</strong>: Đọc được <strong>${d.invoices_parsed}</strong> hóa đơn (mới: ${d.invoices_inserted}, cập nhật: ${d.invoices_updated})${d.items_inserted ? `, <strong>${d.items_inserted}</strong> dòng hàng hóa` : ""}
-              và <strong>${d.bank_parsed}</strong> dòng NH (mới: ${d.bank_inserted}, trùng bỏ qua: ${d.bank_skipped_duplicate}).
-            </div>`;
+            const invDup = d.invoices_skipped_duplicate || 0;
+            const bankDup = d.bank_skipped_duplicate || 0;
+            const totalDup = invDup + bankDup;
+            const totalNew = (d.invoices_inserted || 0) + (d.bank_inserted || 0);
+            const dupSamples = [...(d.duplicate_invoice_samples || []), ...(d.duplicate_bank_samples || [])];
+            const sampleTxt = dupSamples.length ? `<div class="muted" style="margin-top:3px;">VD mã bị trùng đã bỏ qua: <code>${esc(dupSamples.slice(0, 6).join(", "))}${dupSamples.length > 6 ? "..." : ""}</code></div>` : "";
+            if (totalDup > 0 && totalNew === 0) {
+              html += `<div style="padding:10px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
+                <div>⚠️ <strong>CẢNH BÁO TRÙNG DỮ LIỆU — ${esc(file.name)}</strong></div>
+                <div style="margin-top:3px;">Toàn bộ dữ liệu trong file này đã tồn tại trên hệ thống (trùng <strong>${invDup}</strong> HĐ, <strong>${bankDup}</strong> GD ngân hàng). Hệ thống đã <strong>tự động loại bỏ</strong>, không nạp trùng!</div>
+                ${sampleTxt}
+              </div>`;
+              toast(`⚠️ File "${file.name}" trùng 100% dữ liệu (${totalDup} dòng) — đã tự bỏ qua!`, true);
+            } else if (totalDup > 0) {
+              html += `<div style="padding:10px; background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
+                <div style="color:#b45309;">⚠️ <strong>PHÁT HIỆN DỮ LIỆU TRÙNG — ${esc(file.name)}</strong> (đã tự động bỏ qua <strong>${invDup}</strong> HĐ &amp; <strong>${bankDup}</strong> GD ngân hàng bị trùng, chỉ nạp phần chưa trùng)</div>
+                <div style="margin-top:4px; color:#065f46;">✅ Đã nạp mới: <strong>${d.invoices_inserted}</strong> hóa đơn${d.items_inserted ? ` (${d.items_inserted} dòng hàng hóa)` : ""} và <strong>${d.bank_inserted}</strong> giao dịch ngân hàng.</div>
+                ${sampleTxt}
+              </div>`;
+              toast(`⚠️ ${file.name}: đã bỏ qua ${totalDup} dòng trùng, chỉ nạp ${totalNew} dòng mới!`, true);
+            } else {
+              html += `<div style="padding:8px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
+                ✅ <strong>${esc(file.name)}</strong>: Đã nạp mới <strong>${d.invoices_inserted}</strong> hóa đơn${d.items_inserted ? ` (<strong>${d.items_inserted}</strong> dòng hàng hóa)` : ""} và <strong>${d.bank_inserted}</strong> giao dịch ngân hàng.
+              </div>`;
+            }
           }
         } catch (err) {
           html += `<div style="padding:8px; background:#fef2f2; color:#b91c1c; border-radius:6px; margin-bottom:6px;">

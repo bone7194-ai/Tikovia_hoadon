@@ -195,39 +195,177 @@ def get_customer_ledger_summary(
             "SELECT * FROM customers ORDER BY canonical_name ASC"
         ).fetchall()
 
-        results: list[dict[str, Any]] = []
-        for c in customers:
-            cid = c["id"]
-            prole = c["party_role"] or "customer"
-            opp_dir = "sale" if dir_val == "purchase" else "purchase"
-            opp_cat = "sale_inflow" if dir_val == "purchase" else "debit_expense"
-            opp_col = "credit_amount" if dir_val == "purchase" else "debit_amount"
-            opp_inv_cnt = conn.execute(
+        opp_dir = "sale" if dir_val == "purchase" else "purchase"
+        opp_cat = "sale_inflow" if dir_val == "purchase" else "debit_expense"
+        opp_col = "credit_amount" if dir_val == "purchase" else "debit_amount"
+
+        # 1) Opposite-direction invoice customer_ids (bulk)
+        opp_inv_cids = {
+            r[0]
+            for r in conn.execute(
                 f"""
-                SELECT COUNT(*) FROM invoices
-                WHERE customer_id = ?
+                SELECT DISTINCT customer_id FROM invoices
+                WHERE customer_id IS NOT NULL
                   AND COALESCE(direction, 'sale') = ?
                   AND {VALID_INVOICE_STATUS_SQL}
                   {status_sql_i}
                 """,
-                (cid, opp_dir),
-            ).fetchone()[0]
-            include_opp = (opp_inv_cnt == 0)
+                (opp_dir,),
+            ).fetchall()
+        }
 
-            inv_row = conn.execute(
+        # 2) Invoices aggregated by customer_id (bulk)
+        inv_by_cid = {
+            r["customer_id"]: (r["cnt"], r["total"])
+            for r in conn.execute(
                 f"""
-                SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS total
+                SELECT customer_id, COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS total
                 FROM invoices
-                WHERE customer_id = ?
+                WHERE customer_id IS NOT NULL
                   AND COALESCE(direction, 'sale') = ?
                   AND {VALID_INVOICE_STATUS_SQL}
                   {status_sql_i}
                   {y_sql_inv}
+                GROUP BY customer_id
                 """,
-                [cid, dir_val, *yp_inv],
-            ).fetchone()
+                [dir_val, *yp_inv],
+            ).fetchall()
+        }
 
-            if include_opening or not opening_cutoff:
+        # 3) Bank transactions aggregated by customer_id (bulk, preserving b.customer_id OR i.customer_id)
+        bank_by_cid = {
+            r["cid"]: (r["cnt"], r["total"])
+            for r in conn.execute(
+                f"""
+                SELECT cid, COUNT(DISTINCT bid) AS cnt, COALESCE(SUM(amt), 0) AS total
+                FROM (
+                    SELECT b.id AS bid, b.customer_id AS cid, b.{amt_col} AS amt
+                    FROM bank_transactions b
+                    WHERE b.tx_category = ?
+                      AND b.{amt_col} > 0
+                      AND b.customer_id IS NOT NULL
+                      {status_sql_b}
+                      {y_sql_bank}
+                    UNION
+                    SELECT b.id AS bid, i.customer_id AS cid, b.{amt_col} AS amt
+                    FROM bank_transactions b
+                    JOIN reconciliations r ON r.bank_tx_id = b.id
+                    JOIN invoices i ON i.id = r.invoice_id AND COALESCE(i.direction, 'sale') = ?
+                    WHERE b.tx_category = ?
+                      AND b.{amt_col} > 0
+                      AND i.customer_id IS NOT NULL
+                      {status_sql_b}
+                      {y_sql_bank}
+                ) u
+                GROUP BY cid
+                """,
+                [tx_cat, *yp_bank, dir_val, tx_cat, *yp_bank],
+            ).fetchall()
+        }
+
+        # 4) Opposite-direction unmatched bank refunds aggregated by customer_id (bulk)
+        opp_bank_by_cid = {
+            r["customer_id"]: (r["cnt"], r["total"])
+            for r in conn.execute(
+                f"""
+                SELECT b.customer_id, COUNT(*) AS cnt, COALESCE(SUM(b.{opp_col}), 0) AS total
+                FROM bank_transactions b
+                WHERE b.tx_category = ?
+                  AND b.{opp_col} > 0
+                  AND b.customer_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM reconciliations r
+                      JOIN invoices i ON i.id = r.invoice_id
+                      WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = ?
+                  )
+                  {status_sql_b}
+                  {y_sql_bank}
+                GROUP BY b.customer_id
+                """,
+                [opp_cat, opp_dir, *yp_bank],
+            ).fetchall()
+        }
+
+        # 5) VAT rounding diffs aggregated by customer_id (bulk)
+        diff_by_cid = {
+            r["customer_id"]: r["diff_sum"]
+            for r in conn.execute(
+                f"""
+                SELECT i.customer_id, COALESCE(SUM(r.diff_amount), 0) AS diff_sum
+                FROM reconciliations r
+                JOIN invoices i ON i.id = r.invoice_id
+                WHERE i.customer_id IS NOT NULL
+                  AND COALESCE(i.direction, 'sale') = ?
+                  AND ABS(r.diff_amount) <= 1000
+                  {status_sql_i_pref}
+                  {y_sql_inv_i}
+                GROUP BY i.customer_id
+                """,
+                [dir_val, *yp_inv_i],
+            ).fetchall()
+        }
+
+        # 6) Manual cash/offset payments aggregated by customer_id (bulk)
+        man_by_cid = {
+            r["customer_id"]: (r["cnt"], r["total"])
+            for r in conn.execute(
+                f"""
+                SELECT customer_id, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total
+                FROM manual_payments
+                WHERE COALESCE(direction, 'sale') = ?
+                  {y_sql_man}
+                GROUP BY customer_id
+                """,
+                [dir_val, *yp_man],
+            ).fetchall()
+        }
+
+        # 7) Aliases grouped by customer_id (bulk)
+        aliases_by_cid: dict[int, list[dict[str, Any]]] = {}
+        for a in conn.execute("SELECT customer_id, alias_name, bank_account, note FROM customer_aliases").fetchall():
+            aliases_by_cid.setdefault(a["customer_id"], []).append(
+                {"alias_name": a["alias_name"], "bank_account": a["bank_account"], "note": a["note"]}
+            )
+
+        # 8) Candidate cids that may have an opening balance (avoid N queries when no opening balance exists)
+        ob_manual_cids = {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT customer_id FROM opening_balances WHERE direction = ?",
+                (dir_val,),
+            ).fetchall()
+        }
+        pre_cutoff_cids: set[int] = set()
+        if include_opening and opening_cutoff:
+            for r in conn.execute(
+                f"SELECT DISTINCT customer_id FROM invoices WHERE customer_id IS NOT NULL AND COALESCE(direction, 'sale') = ? AND invoice_date < ? {status_sql_i}",
+                (dir_val, opening_cutoff),
+            ).fetchall():
+                pre_cutoff_cids.add(r[0])
+            for r in conn.execute(
+                f"SELECT DISTINCT customer_id FROM bank_transactions WHERE customer_id IS NOT NULL AND tx_date < ? {status_sql_b.replace('b.', '')}",
+                (opening_cutoff,),
+            ).fetchall():
+                pre_cutoff_cids.add(r[0])
+            for r in conn.execute(
+                "SELECT DISTINCT customer_id FROM manual_payments WHERE COALESCE(direction, 'sale') = ? AND pay_date < ?",
+                (dir_val, opening_cutoff),
+            ).fetchall():
+                pre_cutoff_cids.add(r[0])
+
+        results: list[dict[str, Any]] = []
+        for c in customers:
+            cid = c["id"]
+            prole = c["party_role"] or "customer"
+            include_opp = (cid not in opp_inv_cids)
+
+            inv_cnt, total_inv = inv_by_cid.get(cid, (0, 0))
+            bank_cnt, total_bank = bank_by_cid.get(cid, (0, 0))
+            opp_bank_cnt, opp_bank_total = opp_bank_by_cid.get(cid, (0, 0)) if include_opp else (0, 0)
+            rounding_diff = diff_by_cid.get(cid, 0)
+            man_cnt, total_man = man_by_cid.get(cid, (0, 0))
+
+            if (include_opening and opening_cutoff and (cid in pre_cutoff_cids or cid in ob_manual_cids)) or (not opening_cutoff and cid in ob_manual_cids):
                 opening_bal, _, _ = _compute_opening_balance(
                     conn, cid, dir_val, tx_cat, amt_col, opening_cutoff, status_sql_i, status_sql_b,
                     include_opp_bank=include_opp,
@@ -235,82 +373,15 @@ def get_customer_ledger_summary(
             else:
                 opening_bal = 0
 
-            bank_row = conn.execute(
-                f"""
-                SELECT COUNT(DISTINCT distinct_b.id) AS cnt, COALESCE(SUM(distinct_b.amt), 0) AS total
-                FROM (
-                    SELECT DISTINCT b.id, b.{amt_col} AS amt
-                    FROM bank_transactions b
-                    LEFT JOIN reconciliations r ON r.bank_tx_id = b.id
-                    LEFT JOIN invoices i ON i.id = r.invoice_id AND COALESCE(i.direction, 'sale') = ?
-                    WHERE b.tx_category = ?
-                      AND b.{amt_col} > 0
-                      AND (b.customer_id = ? OR i.customer_id = ?)
-                      {status_sql_b}
-                      {y_sql_bank}
-                ) distinct_b
-                """,
-                [dir_val, tx_cat, cid, cid, *yp_bank],
-            ).fetchone()
-
-            opp_bank_cnt = 0
-            opp_bank_total = 0
-            if include_opp:
-                opp_row = conn.execute(
-                    f"""
-                    SELECT COUNT(*) AS cnt, COALESCE(SUM(b.{opp_col}), 0) AS total
-                    FROM bank_transactions b
-                    WHERE b.tx_category = ?
-                      AND b.{opp_col} > 0
-                      AND b.customer_id = ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM reconciliations r
-                          JOIN invoices i ON i.id = r.invoice_id
-                          WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = ?
-                      )
-                      {status_sql_b}
-                      {y_sql_bank}
-                    """,
-                    [opp_cat, cid, opp_dir, *yp_bank],
-                ).fetchone()
-                opp_bank_cnt = opp_row["cnt"]
-                opp_bank_total = opp_row["total"]
-
-            diff_row = conn.execute(
-                f"""
-                SELECT COALESCE(SUM(r.diff_amount), 0) AS diff_sum
-                FROM reconciliations r
-                JOIN invoices i ON i.id = r.invoice_id
-                WHERE i.customer_id = ?
-                  AND COALESCE(i.direction, 'sale') = ?
-                  AND ABS(r.diff_amount) <= 1000
-                  {status_sql_i_pref}
-                  {y_sql_inv_i}
-                """,
-                [cid, dir_val, *yp_inv_i],
-            ).fetchone()
-
-            man_row = conn.execute(
-                f"""
-                SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total
-                FROM manual_payments
-                WHERE customer_id = ?
-                  AND COALESCE(direction, 'sale') = ?
-                  {y_sql_man}
-                """,
-                [cid, dir_val, *yp_man],
-            ).fetchone()
-
-            has_activity = inv_row["cnt"] > 0 or bank_row["cnt"] > 0 or opp_bank_cnt > 0 or man_row["cnt"] > 0 or opening_bal != 0
+            has_activity = inv_cnt > 0 or bank_cnt > 0 or opp_bank_cnt > 0 or man_cnt > 0 or opening_bal != 0
             if only_with_invoices:
                 if not has_activity:
                     continue
-                # Avoid leaking pure supplier refund-only rows into customer ledger (and vice versa) when no invoices exist on this side
-                if inv_row["cnt"] == 0 and bank_row["cnt"] == 0 and man_row["cnt"] == 0 and opening_bal == 0:
+                if inv_cnt == 0 and bank_cnt == 0 and man_cnt == 0 and opening_bal == 0:
                     continue
-                if dir_val == "sale" and inv_row["cnt"] == 0 and prole == "supplier":
+                if dir_val == "sale" and inv_cnt == 0 and prole == "supplier":
                     continue
-                if dir_val == "purchase" and inv_row["cnt"] == 0 and prole == "customer":
+                if dir_val == "purchase" and inv_cnt == 0 and prole == "customer":
                     continue
             else:
                 if dir_val == "purchase" and not has_activity and prole not in ("supplier", "both"):
@@ -318,15 +389,6 @@ def get_customer_ledger_summary(
                 if dir_val == "sale" and not has_activity and prole == "supplier":
                     continue
 
-            aliases = conn.execute(
-                "SELECT alias_name, bank_account, note FROM customer_aliases WHERE customer_id = ?",
-                (cid,),
-            ).fetchall()
-
-            total_inv = inv_row["total"]
-            total_bank = bank_row["total"]
-            total_man = man_row["total"]
-            rounding_diff = diff_row["diff_sum"]
             raw_balance = opening_bal + total_inv + opp_bank_total - total_bank - total_man
             effective_balance = opening_bal + total_inv + opp_bank_total - total_bank - total_man - rounding_diff
 
@@ -341,8 +403,8 @@ def get_customer_ledger_summary(
                     "tax_code": c["tax_code"],
                     "address": c["address"],
                     "note": c["note"],
-                    "invoice_count": inv_row["cnt"],
-                    "bank_tx_count": bank_row["cnt"] + opp_bank_cnt,
+                    "invoice_count": inv_cnt,
+                    "bank_tx_count": bank_cnt + opp_bank_cnt,
                     "opening_balance": opening_bal,
                     "total_invoiced": total_inv,
                     "total_bank_received": total_bank,
@@ -351,7 +413,7 @@ def get_customer_ledger_summary(
                     "rounding_diff": rounding_diff,
                     "raw_balance": raw_balance,
                     "balance": effective_balance,
-                    "aliases": [dict(a) for a in aliases],
+                    "aliases": aliases_by_cid.get(cid, []),
                 }
             )
 
