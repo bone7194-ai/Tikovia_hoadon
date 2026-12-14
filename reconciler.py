@@ -242,6 +242,21 @@ def run_auto_reconcile(
         unmatched_invs = {r["id"]: dict(r) for r in inv_rows}
         unmatched_txs = {r["id"]: dict(r) for r in tx_rows}
 
+        # Toàn bộ hóa đơn bán ra hợp lệ (kể cả HĐ đã khớp đủ) để Pass 0 ghép thêm GD thứ 2/3 khi cột HÓA ĐƠN ghi rõ cùng 1 số HĐ
+        all_sale_rows = conn.execute(
+            f"""
+            SELECT i.*, 0 AS remaining_amount
+            FROM invoices i
+            WHERE COALESCE(i.direction, 'sale') = 'sale'
+              AND i.total_amount > 0
+              AND {VALID_INV_I_STATUS_SQL}
+              {inv_extra_sql}
+            ORDER BY i.invoice_date ASC, i.series ASC, CAST(i.invoice_no AS INTEGER) ASC
+            """,
+            inv_params,
+        ).fetchall()
+        all_sale_invs = {r["id"]: dict(r) for r in all_sale_rows}
+
         def record_match(
             tx_id: int,
             inv_id: int,
@@ -250,14 +265,22 @@ def run_auto_reconcile(
             note: str = "",
             alloc_override: int | None = None,
             keep_partial: bool = False,
+            allow_settled_inv: bool = False,
         ):
             tx = unmatched_txs.get(tx_id)
             inv = unmatched_invs.get(inv_id)
+            is_extra_attach = False
+            if not inv and allow_settled_inv:
+                inv = all_sale_invs.get(inv_id)
+                is_extra_attach = inv is not None
             if not tx or not inv:
                 return
             rem_tx = tx["remaining_credit"]
             rem_inv = inv["remaining_amount"]
-            if alloc_override is not None:
+            if is_extra_attach:
+                matched_amt = min(alloc_override, rem_tx) if alloc_override is not None else rem_tx
+                diff = 0
+            elif alloc_override is not None:
                 matched_amt = min(alloc_override, rem_tx)
                 diff = rem_inv - matched_amt if abs(rem_inv - matched_amt) <= tolerance else 0
             else:
@@ -300,10 +323,13 @@ def run_auto_reconcile(
             stats["total_matched_now"] += 1
 
         # Pass 0: Explicit 'HÓA ĐƠN' column from bank statement — ALWAYS runs FIRST before any other rule.
-        # Supports 1-1 ('31MTA'), 1-many ('2+3+4MTA', '2677 và 1418 và 2748'), and multi-tx partial payments (2 tx -> '31MTA').
+        # Supports 1-1 ('31MTA'), 1-many ('2+3+4MTA', '2677 và 1418 và 2748'), and multi-tx -> same invoice (e.g. 2 days both '131').
         inv_by_no: dict[str, list[dict]] = {}
         for inv in unmatched_invs.values():
             inv_by_no.setdefault(str(inv["invoice_no"]), []).append(inv)
+        all_inv_by_no: dict[str, list[dict]] = {}
+        for inv in all_sale_invs.values():
+            all_inv_by_no.setdefault(str(inv["invoice_no"]), []).append(inv)
 
         explicit_reserved_tx_ids: set[int] = set()
         for tx_id in list(unmatched_txs.keys()):
@@ -323,10 +349,16 @@ def run_auto_reconcile(
             selected_invs: list[dict] = []
             used_ids: set[int] = set()
             for inv_no, series_hint in tokens:
+                # Ưu tiên HĐ chưa khớp đủ trước; nếu không còn (VD 2 giao dịch NH cùng ghi 1 số HĐ như '131') thì ghép thêm vào đúng tờ HĐ đó
                 cands = [
                     inv for inv in inv_by_no.get(inv_no, [])
                     if inv["id"] in unmatched_invs and inv["id"] not in used_ids
                 ]
+                if not cands:
+                    cands = [
+                        inv for inv in all_inv_by_no.get(inv_no, [])
+                        if inv["id"] not in used_ids
+                    ]
                 if not cands:
                     continue
                 if series_hint:
@@ -353,7 +385,7 @@ def run_auto_reconcile(
                             0 if (tx_yr2 and f"C{tx_yr2}" in (c.get("series") or "").upper()) else 1,
                             0 if (tx.get("customer_id") and c.get("customer_id") == tx["customer_id"]) else 1,
                             _date_diff_days(tx["tx_date"], c["invoice_date"]),
-                            abs(c["remaining_amount"] - tx["remaining_credit"]),
+                            abs((c.get("remaining_amount") or c.get("total_amount") or 0) - tx["remaining_credit"]),
                         )
                     )
                 chosen = cands[0]
@@ -367,7 +399,7 @@ def run_auto_reconcile(
             note_txt = f"Cột HÓA ĐƠN: {raw_ref}"
             if len(selected_invs) == 1:
                 inv = selected_invs[0]
-                record_match(tx_id, inv["id"], "explicit_col", "high", note_txt, keep_partial=False)
+                record_match(tx_id, inv["id"], "explicit_col", "high", note_txt, keep_partial=False, allow_settled_inv=True)
             else:
                 for idx_inv, inv in enumerate(selected_invs):
                     if tx_id not in unmatched_txs:
@@ -377,7 +409,8 @@ def run_auto_reconcile(
                     if rem_tx <= 0:
                         break
                     is_last = idx_inv == len(selected_invs) - 1
-                    alloc = rem_tx if is_last else min(rem_tx, inv["remaining_amount"])
+                    inv_rem = inv.get("remaining_amount") or 0
+                    alloc = rem_tx if is_last else (min(rem_tx, inv_rem) if inv_rem > 0 else max(1, rem_tx // (len(selected_invs) - idx_inv)))
                     record_match(
                         tx_id,
                         inv["id"],
@@ -386,6 +419,7 @@ def run_auto_reconcile(
                         note_txt,
                         alloc_override=alloc,
                         keep_partial=not is_last,
+                        allow_settled_inv=True,
                     )
 
         # Bảo vệ tuyệt đối: mọi GD NH có ghi rõ cột HÓA ĐƠN mà chưa khớp ở Pass 0 sẽ KHÔNG bị các vòng 1-4 ghép nhầm sang HĐ khác
