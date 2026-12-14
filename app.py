@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v42"
+APP_VERSION = "2026-12-14-v43"
 
 from db import (
     BASE_DIR,
@@ -602,6 +602,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     res = deduplicate_existing_bank_transactions(conn)
                     res["aliases_resolved"] = resolve_bank_customers(conn)
                 return self._send_json(res)
+
+            if path == "/api/bank/resolve-customers":
+                with get_conn() as conn:
+                    resolved = resolve_bank_customers(conn)
+                return self._send_json({"resolved": resolved})
 
             if path == "/api/customers/update":
                 body = self._read_json_body()

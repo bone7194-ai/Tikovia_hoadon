@@ -32,8 +32,42 @@ def normalize_text(text: str | None) -> str:
 
 
 def core_business_name(text: str | None) -> str:
-    """Strip common Vietnamese business prefixes for looser name comparison."""
+    """Strip common Vietnamese business prefixes and expand abbreviations for reliable name comparison."""
     s = normalize_text(text)
+    if not s:
+        return ""
+    # Expand common Vietnamese bank abbreviations into standard full words
+    abbr_pairs = [
+        (r"\bXNK\b", "XUAT NHAP KHAU"),
+        (r"\bPTTM\b", "PHAT TRIEN THUONG MAI"),
+        (r"\bPTDV\b", "PHAT TRIEN DICH VU"),
+        (r"\bDTPT\b", "DAU TU PHAT TRIEN"),
+        (r"\bSXTM\b", "SAN XUAT THUONG MAI"),
+        (r"\bTMDV\b", "THUONG MAI DICH VU"),
+        (r"\bDVVT\b", "DICH VU VAN TAI"),
+        (r"\bTMXNK\b", "THUONG MAI XUAT NHAP KHAU"),
+        (r"\bTM\b", "THUONG MAI"),
+        (r"\bDV\b", "DICH VU"),
+        (r"\bSX\b", "SAN XUAT"),
+        (r"\bXD\b", "XAY DUNG"),
+        (r"\bVT\b", "VAN TAI"),
+        (r"\bDT\b", "DAU TU"),
+        (r"\bDL\b", "DU LICH"),
+        (r"\bQT\b", "QUOC TE"),
+        (r"\bGN\b", "GIAO NHAN"),
+        (r"\bHTX\b", "HOP TAC XA"),
+        (r"\bMTV\b", ""),
+        (r"\bMOT THANH VIEN\b", ""),
+        (r"\bCTCP\b", "CONG TY CO PHAN"),
+        (r"\bCP\b", "CO PHAN"),
+        (r"\bCT\b", "CONG TY"),
+        (r"\bCTY\b", "CONG TY"),
+        (r"\bPT\b", "PHAT TRIEN"),
+    ]
+    for pat, repl in abbr_pairs:
+        s = re.sub(pat, repl, s)
+    s = re.sub(r"\s+", " ", s).strip()
+
     prefixes = [
         "VND TGTT ",
         "VND HKD HKD ",
@@ -42,18 +76,19 @@ def core_business_name(text: str | None) -> str:
         "CN ",
         "HO KINH DOANH ",
         "HKD ",
+        "HOP TAC XA ",
+        "CONG TY TNHH THUONG MAI DICH VU ",
         "CONG TY TNHH THUONG MAI VA DICH VU ",
-        "CONG TY TNHH TM VA DV ",
+        "CONG TY TNHH DICH VU VA THUONG MAI ",
+        "CONG TY TNHH THUONG MAI VA SAN XUAT ",
+        "CONG TY TNHH SAN XUAT THUONG MAI ",
+        "CONG TY TNHH SAN XUAT VA THUONG MAI ",
         "CONG TY TNHH DICH VU AN UONG ",
+        "CONG TY TNHH THUONG MAI ",
+        "CONG TY TNHH DICH VU ",
         "CONG TY TNHH ",
-        "CTY TNHH ",
-        "CT TNHH ",
         "CONG TY CO PHAN ",
-        "CONG TY CP ",
-        "CTY CP ",
-        "CT CP ",
-        "CTCP ",
-        "CTY ",
+        "CONG TY ",
         "DOANH NGHIEP TU NHAN ",
         "DNTN ",
         "CO SO SAN XUAT ",

@@ -106,19 +106,28 @@ def resolve_bank_customers(conn) -> int:
 
         if not matched_cid:
             want_supplier = tx["tx_category"] == "debit_expense"
-            # Prefer matching party_role first, then allow 'both' / any
+            # Prefer matching party_role first, then allow 'both' / any.
+            # Compare both normalized core AND space-stripped compact core to handle mid-word line wraps (e.g. 'MIN H KHANG' == 'MINH KHANG').
             for cand in (tx["extracted_sender"], tx["raw_counterparty"]):
                 sc = core_business_name(cand)
                 if not sc:
                     continue
+                sc_cmp = sc.replace(" ", "")
                 role_cands = []
                 for cb, cid, prole in cust_core_map:
-                    if sc == cb or (len(sc) >= 6 and len(cb) >= 6 and (sc in cb or cb in sc)):
+                    cb_cmp = cb.replace(" ", "")
+                    is_match = (
+                        sc == cb
+                        or (len(sc_cmp) >= 8 and sc_cmp == cb_cmp)
+                        or (len(sc) >= 6 and len(cb) >= 6 and (sc in cb or cb in sc))
+                        or (len(sc_cmp) >= 10 and len(cb_cmp) >= 10 and (sc_cmp in cb_cmp or cb_cmp in sc_cmp))
+                    )
+                    if is_match:
                         role_match = (prole in ("supplier", "both")) if want_supplier else (prole != "supplier")
-                        role_cands.append((0 if role_match else 1, cid))
+                        role_cands.append((0 if role_match else 1, 0 if sc_cmp == cb_cmp else 1, -len(cb_cmp), cid))
                 if role_cands:
-                    role_cands.sort(key=lambda x: x[0])
-                    matched_cid = role_cands[0][1]
+                    role_cands.sort()
+                    matched_cid = role_cands[0][3]
                     break
 
         if matched_cid:

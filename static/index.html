@@ -813,6 +813,7 @@
             <input type="text" id="search-allbank" placeholder="Tìm nhanh toàn bảng..." oninput="resetPageAndRender('allbank', renderAllBank)" style="width:210px;" />
             <button class="btn btn-sm" onclick="clearAllBankFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
             <button class="btn btn-sm btn-warn" onclick="deduplicateBankNow()" title="Tự động gộp &amp; xóa các giao dịch NH bị nạp trùng giữa file sao kê gốc (FT...) và file tự điền (AUTO-...)">🧹 Lọc trùng NH</button>
+            <button class="btn btn-sm btn-primary" onclick="resolveBankPartiesNow()" title="Quét lại toàn bộ giao dịch NH chưa gán để tự nhận diện đúng KH/NCC (bao gồm tên viết tắt XNK, PTTM, TM, DV...)">🔍 Tự gán KH/NCC</button>
           </div>
         </div>
         <div class="table-wrap" style="max-height:72vh;">
@@ -2932,6 +2933,19 @@
         clearTaskStatus(res.removed_count > 0 ? `✅ Đã lọc sạch ${res.removed_count} GD NH trùng` : "✅ Không có GD NH trùng");
       } catch (err) {
         clearTaskStatus("❌ Lỗi lọc trùng NH");
+        toast("Lỗi: " + err.message);
+      }
+    }
+
+    async function resolveBankPartiesNow() {
+      setTaskStatus("Đang quét toàn bộ NH để tự gán KH/NCC (viết tắt XNK, PTTM, TM, DV...)...");
+      try {
+        const res = await api("/api/bank/resolve-customers", { method: "POST" });
+        toast(`✅ Đã tự nhận diện & gán thêm ${res.resolved} giao dịch NH vào KH/NCC!`);
+        await refreshAll();
+        clearTaskStatus(`✅ Đã tự gán thêm ${res.resolved} giao dịch NH`);
+      } catch (err) {
+        clearTaskStatus("❌ Lỗi tự gán KH/NCC");
         toast("Lỗi: " + err.message);
       }
     }
