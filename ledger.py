@@ -1,5 +1,5 @@
 from typing import Any
-from db import get_conn, classify_party_kind, VALID_INVOICE_STATUS_SQL, is_excluded_invoice_status
+from db import get_conn, classify_party_kind, VALID_INVOICE_STATUS_SQL, VALID_INV_I_STATUS_SQL, is_excluded_invoice_status
 
 
 def _date_filter_sql(col: str, year: str, date_from: str, date_to: str) -> tuple[str, list[str]]:
@@ -214,21 +214,35 @@ def get_customer_ledger_summary(
             ).fetchall()
         }
 
-        # 2) Invoices aggregated by customer_id (bulk)
+        # 2) Invoices aggregated by customer_id (bulk, also catches invoices matched to a bank tx of this customer when i.customer_id is empty/different)
         inv_by_cid = {
-            r["customer_id"]: (r["cnt"], r["total"])
+            r["cid"]: (r["cnt"], r["total"])
             for r in conn.execute(
                 f"""
-                SELECT customer_id, COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS total
-                FROM invoices
-                WHERE customer_id IS NOT NULL
-                  AND COALESCE(direction, 'sale') = ?
-                  AND {VALID_INVOICE_STATUS_SQL}
-                  {status_sql_i}
-                  {y_sql_inv}
-                GROUP BY customer_id
+                SELECT cid, COUNT(DISTINCT iid) AS cnt, COALESCE(SUM(tot), 0) AS total
+                FROM (
+                    SELECT i.id AS iid, i.customer_id AS cid, i.total_amount AS tot
+                    FROM invoices i
+                    WHERE i.customer_id IS NOT NULL
+                      AND COALESCE(i.direction, 'sale') = ?
+                      AND {VALID_INV_I_STATUS_SQL}
+                      {status_sql_i_pref}
+                      {y_sql_inv_i}
+                    UNION
+                    SELECT i.id AS iid, b.customer_id AS cid, i.total_amount AS tot
+                    FROM invoices i
+                    JOIN reconciliations rec ON rec.invoice_id = i.id
+                    JOIN bank_transactions b ON b.id = rec.bank_tx_id
+                    WHERE i.customer_id IS NULL
+                      AND b.customer_id IS NOT NULL
+                      AND COALESCE(i.direction, 'sale') = ?
+                      AND {VALID_INV_I_STATUS_SQL}
+                      {status_sql_i_pref}
+                      {y_sql_inv_i}
+                ) u
+                GROUP BY cid
                 """,
-                [dir_val, *yp_inv],
+                [dir_val, *yp_inv_i, dir_val, *yp_inv_i],
             ).fetchall()
         }
 
@@ -471,20 +485,24 @@ def get_customer_ledger_detail(
             ) r ON r.invoice_id = i.id
             LEFT JOIN reconciliations rec ON rec.invoice_id = i.id
             LEFT JOIN bank_transactions b ON b.id = rec.bank_tx_id
-            WHERE i.customer_id = ?
+            WHERE (i.customer_id = ? OR (i.customer_id IS NULL AND b.customer_id = ?))
               AND COALESCE(i.direction, 'sale') = ?
               {status_sql_i_pref}
               {y_sql_inv_i}
             GROUP BY i.id
             ORDER BY i.invoice_date ASC, CAST(i.invoice_no AS INTEGER) ASC
             """,
-            [customer_id, dir_val, *yp_inv_i],
+            [customer_id, customer_id, dir_val, *yp_inv_i],
         ).fetchall()
 
         bank_txs = conn.execute(
             f"""
             SELECT DISTINCT b.*,
-                   GROUP_CONCAT(i.series || '-' || i.invoice_no, ', ') AS matched_invoices,
+                   GROUP_CONCAT(
+                       i.series || '-' || i.invoice_no ||
+                       CASE WHEN COALESCE(i.ledger_status, 'posted') = 'draft' THEN ' [Đang Nháp]' ELSE '' END,
+                       ', '
+                   ) AS matched_invoices,
                    ca.note AS alias_note
             FROM bank_transactions b
             LEFT JOIN reconciliations r ON r.bank_tx_id = b.id
