@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v31"
+APP_VERSION = "2026-12-14-v32"
 
 from db import (
     BASE_DIR,
@@ -1181,7 +1181,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 params,
             ).fetchall()
 
-            # Trừ thêm phần đã thanh toán bằng Tiền mặt / Bù trừ (manual_payments) theo FIFO từng KH/NCC
+            # Trừ thêm phần đã thanh toán bằng Tiền mặt / Bù trừ (manual_payments)
+            # VÀ phần tiền CK ngân hàng trả dư / gối đầu chưa phân bổ hết vào HĐ khác của cùng KH/NCC
             mp_where = "WHERE substr(pay_date, 1, 4) = ?" if (yr and yr.isdigit()) else ""
             mp_params = [yr] if (yr and yr.isdigit()) else []
             mp_rows = conn.execute(
@@ -1193,10 +1194,36 @@ class AppHandler(BaseHTTPRequestHandler):
                 """,
                 mp_params,
             ).fetchall()
-            mp_avail: dict[tuple, int] = {
+            pool_avail: dict[tuple, int] = {
                 (r["customer_id"], r["direction"]): int(r["tot"] or 0)
                 for r in mp_rows
             }
+
+            b_yr_sql = "AND substr(b.tx_date, 1, 4) = ?" if (yr and yr.isdigit()) else ""
+            b_yr_p = [yr] if (yr and yr.isdigit()) else []
+            for dir_val, tx_cat, amt_col in (("sale", "sale_inflow", "credit_amount"), ("purchase", "debit_expense", "debit_amount")):
+                bank_excess_rows = conn.execute(
+                    f"""
+                    SELECT b.customer_id,
+                           SUM(MAX(0, b.{amt_col} - COALESCE(u.used, 0))) AS excess
+                    FROM bank_transactions b
+                    LEFT JOIN (
+                        SELECT bank_tx_id, SUM(matched_amount) AS used
+                        FROM reconciliations
+                        GROUP BY bank_tx_id
+                    ) u ON u.bank_tx_id = b.id
+                    WHERE b.customer_id IS NOT NULL
+                      AND b.tx_category = ?
+                      AND b.{amt_col} > 0
+                      {b_yr_sql}
+                    GROUP BY b.customer_id
+                    HAVING excess > 0
+                    """,
+                    [tx_cat, *b_yr_p],
+                ).fetchall()
+                for br in bank_excess_rows:
+                    key = (br["customer_id"], dir_val)
+                    pool_avail[key] = pool_avail.get(key, 0) + int(br["excess"] or 0)
 
         out = []
         for r in rows:
@@ -1207,13 +1234,13 @@ class AppHandler(BaseHTTPRequestHandler):
             tot_amt = int(d.get("total_amount") or 0)
             rem = tot_amt - rec_settled
             if cid and rem > 0:
-                avail = mp_avail.get((cid, dir_val), 0)
+                avail = pool_avail.get((cid, dir_val), 0)
                 if avail >= rem - 1000:
-                    mp_avail[(cid, dir_val)] = max(0, avail - rem)
+                    pool_avail[(cid, dir_val)] = max(0, avail - rem)
                     continue
                 elif avail > 0:
                     d["settled_amount"] = rec_settled + avail
-                    mp_avail[(cid, dir_val)] = 0
+                    pool_avail[(cid, dir_val)] = 0
             out.append(d)
         self._send_json(out)
 
