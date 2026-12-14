@@ -265,14 +265,22 @@ def parse_explicit_invoice_tokens(raw_ref: str) -> list[tuple[str, str]]:
     return resolved
 
 
-def read_rows_from_bytes(filename: str, data: bytes) -> tuple[list[list[str]], list[str]]:
-    """Read rows from .xlsx/.xlsm/.xls/.csv safely and fast, avoiding 1M empty Excel rows and duplicate summary tabs."""
+def read_rows_from_bytes(
+    filename: str,
+    data: bytes,
+    sheet_names: list[str] | None = None,
+) -> tuple[list[list[str]], list[str]]:
+    """Read rows from .xlsx/.xlsm/.xls/.csv safely and fast, supporting explicit sheet selection."""
     ext = (filename or "").lower().rsplit(".", 1)[-1] if "." in (filename or "") else "csv"
     if ext in ("xlsx", "xlsm"):
         wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
         sheets = list(wb.sheetnames)
+        if sheet_names:
+            target_sheets = [s for s in sheet_names if s in sheets]
+            if not target_sheets:
+                target_sheets = [sheets[0]] if sheets else []
         # Smart master-sheet selection to avoid duplicating rows across summary & sub-tabs
-        if "BỎ HĐ BỊ THAY THẾ" in sheets:
+        elif "BỎ HĐ BỊ THAY THẾ" in sheets:
             target_sheets = ["BỎ HĐ BỊ THAY THẾ"]
         elif "Cả năm" in sheets:
             target_sheets = ["Cả năm"]
@@ -303,11 +311,13 @@ def read_rows_from_bytes(filename: str, data: bytes) -> tuple[list[list[str]], l
         import pandas as pd
         try:
             xl = pd.ExcelFile(io.BytesIO(data))
+            sheets = list(xl.sheet_names)
+            target_sheets = [s for s in (sheet_names or sheets) if s in sheets] or sheets
             rows = []
-            for sheet in xl.sheet_names:
+            for sheet in target_sheets:
                 df = xl.parse(sheet, header=None, dtype=str).fillna("")
                 rows.extend([[normalize_nfc(c) for c in r] for r in df.values.tolist()])
-            return rows, list(xl.sheet_names)
+            return rows, sheets
         except Exception:
             # Fallback if bank exported an HTML table saved with .xls extension
             tables = pd.read_html(io.BytesIO(data))
@@ -1379,6 +1389,48 @@ def deduplicate_existing_bank_transactions(conn) -> dict[str, Any]:
             merged_groups += 1
 
     return {"merged_groups": merged_groups, "removed_count": removed_count, "samples": removed_samples}
+
+
+def preview_uploaded_file(
+    filename: str,
+    data: bytes,
+    selected_sheets: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return sheets list, preview rows, and detected doc type WITHOUT importing into DB."""
+    rows, sheets = read_rows_from_bytes(filename, data, sheet_names=selected_sheets)
+    if selected_sheets:
+        chosen = [s for s in selected_sheets if s in sheets]
+    elif "BỎ HĐ BỊ THAY THẾ" in sheets:
+        chosen = ["BỎ HĐ BỊ THAY THẾ"]
+    elif "Cả năm" in sheets:
+        chosen = ["Cả năm"]
+    elif "Thông tin giao dịch" in sheets:
+        chosen = ["Thông tin giao dịch"]
+    else:
+        chosen = [sheets[0]] if sheets else []
+
+    fn_norm = normalize_text(filename)
+    if any(k in fn_norm for k in ("NGAN HANG", "SAO KE", "BANK", "GIAO DICH NH", "GIAO DICH NGAN HANG")):
+        doc_type = "bank"
+    elif any(k in fn_norm for k in ("MUA VAO", "DAU VAO", "NCC", "NHA CUNG CAP")):
+        doc_type = "invoice_purchase"
+    elif any(k in fn_norm for k in ("BAN RA", "XUAT HD")):
+        doc_type = "invoice_sale"
+    else:
+        doc_type = "invoice"
+
+    preview_rows = [
+        {"row_index": i, "cells": [str(c) for c in r[:35]]}
+        for i, r in enumerate(rows[:35])
+    ]
+    return {
+        "filename": filename,
+        "sheets": sheets,
+        "selected_sheets": chosen,
+        "total_rows": len(rows),
+        "preview_rows": preview_rows,
+        "detected_doc_type": doc_type,
+    }
 
 
 def import_parsed_data(

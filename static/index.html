@@ -558,6 +558,12 @@
               </div>
             </div>
           </div>
+          <div style="display:flex;align-items:center;gap:14px;margin-bottom:8px;flex-wrap:wrap;font-size:12.5px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1e3a5f;">
+              <input type="checkbox" id="chk-preview-before-import" checked />
+              <span>👁️ Luôn mở bảng chọn Sheet &amp; Cột để kiểm tra trước khi nhập Nháp (khuyên dùng)</span>
+            </label>
+          </div>
           <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
             <h3>Kéo thả file vào đây hoặc bấm để chọn file</h3>
             <p>Hỗ trợ chọn <strong>nhiều file cùng lúc</strong> (Hóa đơn Bán ra, Hóa đơn Đầu vào NCC, hoặc Sao kê Ngân hàng).</p>
@@ -1589,6 +1595,11 @@
         <button class="btn btn-sm" onclick="closeModal('modal-mapper')">✕</button>
       </div>
       <div class="modal-body">
+        <div style="margin-bottom:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 12px;">
+          <div style="font-weight:700;color:#1e3a5f;margin-bottom:6px;">📑 Tích chọn Sheet cần lấy dữ liệu (tránh nạp trùng sheet tổng hợp &amp; sheet tháng):</div>
+          <div id="mapper-sheets" style="display:flex;gap:10px;flex-wrap:wrap;"></div>
+          <div id="mapper-sheet-info" class="muted" style="margin-top:5px;font-size:12px;"></div>
+        </div>
         <div class="form-grid" style="margin-bottom:12px;">
           <div class="form-group">
             <label>Loại dữ liệu của file này</label>
@@ -1611,8 +1622,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn" onclick="closeModal('modal-mapper')">Đóng</button>
-        <button class="btn btn-primary" onclick="submitMappedImport()">Nhập Dữ Liệu Theo Cột Đã Chọn</button>
+        <button class="btn" onclick="cancelMapperImport()">Hủy / Đóng</button>
+        <button class="btn btn-primary" onclick="submitMappedImport()">✅ Nhập Dữ Liệu Vào Khu Nháp</button>
       </div>
     </div>
   </div>
@@ -2019,8 +2030,17 @@
       await refreshAll();
     }
 
+    let _importQueue = [];
+
     async function handleFiles(files) {
       if (!files || !files.length) return;
+      const usePreview = document.getElementById("chk-preview-before-import")?.checked ?? true;
+      if (usePreview) {
+        _importQueue = Array.from(files);
+        document.getElementById("fileInput").value = "";
+        await openNextImportPreview();
+        return;
+      }
       const forceDir = document.getElementById("import-force-dir")?.value || "";
       const log = document.getElementById("import-log");
       log.innerHTML = `<div class="badge badge-info">Đang đọc ${files.length} file...</div>`;
@@ -2091,18 +2111,76 @@
       clearTaskStatus(`✅ Đã nạp xong ${files.length} file`);
     }
 
-    function openMapperModal(fileName) {
-      state.activeMapFile = fileName;
-      const d = state.previewData[fileName] || {};
-      const rows = d.preview_rows || [];
-      document.getElementById("mapper-title").textContent = `Chọn cột cho file: ${fileName}`;
-      const lower = normVN(fileName);
-      document.getElementById("map-doc-type").value =
-        (lower.includes("ngan hang") || lower.includes("sao ke") || lower.includes("bank")) ? "bank" : "invoice";
+    async function openNextImportPreview() {
+      if (!_importQueue.length) return;
+      const file = _importQueue.shift();
+      state.uploadedFiles[file.name] = file;
+      setTaskStatus(`Đang đọc cấu trúc sheet & cột: ${file.name}...`);
+      try {
+        const res = await fetch("/api/import/preview", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": encodeURIComponent(file.name),
+          },
+          body: file,
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || "Không đọc được file");
+        state.previewData[file.name] = d;
+        clearTaskStatus();
+        openMapperModal(file.name);
+      } catch (err) {
+        clearTaskStatus("❌ Lỗi đọc file");
+        toast(`Lỗi đọc file ${file.name}: ${err.message}`);
+        if (_importQueue.length) await openNextImportPreview();
+      }
+    }
 
+    async function reloadMapperPreviewForSheets() {
+      const file = state.uploadedFiles[state.activeMapFile];
+      if (!file) return;
+      const selected = Array.from(document.querySelectorAll(".map-sheet-chk:checked")).map(el => el.value);
+      if (!selected.length) {
+        document.getElementById("mapper-sheet-info").textContent = "⚠ Hãy tích chọn ít nhất 1 sheet.";
+        return;
+      }
+      setTaskStatus(`Đang xem trước sheet: ${selected.join(", ")}...`);
+      try {
+        const res = await fetch("/api/import/preview", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": encodeURIComponent(file.name),
+            "X-Sheets": encodeURIComponent(JSON.stringify(selected)),
+          },
+          body: file,
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || "Lỗi đọc sheet");
+        state.previewData[file.name] = d;
+        renderMapperHeaderAndContent(d);
+        clearTaskStatus();
+      } catch (err) {
+        clearTaskStatus("❌ Lỗi đọc sheet");
+        toast("Lỗi đọc sheet: " + err.message);
+      }
+    }
+
+    function cancelMapperImport() {
+      closeModal("modal-mapper");
+      if (_importQueue.length) {
+        toast(`Đã bỏ qua file hiện tại, mở tiếp file kế tiếp (${_importQueue.length} file chờ)...`);
+        openNextImportPreview();
+      }
+    }
+
+    function renderMapperHeaderAndContent(d) {
+      const rows = d.preview_rows || [];
+      const infoEl = document.getElementById("mapper-sheet-info");
+      if (infoEl) infoEl.textContent = `Tổng số dòng đọc được từ sheet đã chọn: ${(d.total_rows || 0).toLocaleString("vi-VN")} dòng (đang hiển thị tối đa 35 dòng đầu để chọn tiêu đề).`;
       const hrSel = document.getElementById("map-header-row");
       hrSel.innerHTML = rows.map(r => `<option value="${r.row_index}">Dòng ${r.row_index + 1}: ${esc(r.cells.filter(Boolean).slice(0, 5).join(" | "))}</option>`).join("");
-      // Auto pick row with most non-empty cells
       let bestIdx = 0, bestCnt = -1;
       rows.forEach(r => {
         const cnt = r.cells.filter(c => c.trim() !== "").length;
@@ -2111,6 +2189,31 @@
       hrSel.value = String(bestIdx);
       renderMapperPreview();
       renderMapperFields();
+    }
+
+    function openMapperModal(fileName) {
+      state.activeMapFile = fileName;
+      const d = state.previewData[fileName] || {};
+      const sheets = d.sheets || [];
+      const chosen = new Set(d.selected_sheets || (sheets.length ? [sheets[0]] : []));
+      document.getElementById("mapper-title").textContent = `Chọn Sheet & Cột trước khi nhập Nháp: ${fileName}`;
+      const forceDir = document.getElementById("import-force-dir")?.value || "";
+      const lower = normVN(fileName);
+      document.getElementById("map-doc-type").value =
+        forceDir === "purchase" ? "invoice_purchase"
+        : (forceDir === "sale" ? "invoice_sale"
+          : (d.detected_doc_type || ((lower.includes("ngan hang") || lower.includes("sao ke") || lower.includes("bank")) ? "bank" : "invoice")));
+
+      const sheetsBox = document.getElementById("mapper-sheets");
+      if (sheetsBox) {
+        sheetsBox.innerHTML = sheets.map(s => `
+          <label style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #93c5fd;padding:5px 10px;border-radius:6px;cursor:pointer;font-weight:600;font-size:12.5px;">
+            <input type="checkbox" class="map-sheet-chk" value="${esc(s)}" ${chosen.has(s) ? "checked" : ""} onchange="reloadMapperPreviewForSheets()" />
+            <span>${esc(s)}</span>
+          </label>
+        `).join("");
+      }
+      renderMapperHeaderAndContent(d);
       openModal("modal-mapper");
     }
 
@@ -2187,12 +2290,15 @@
     async function submitMappedImport() {
       const file = state.uploadedFiles[state.activeMapFile];
       if (!file) return alert("Không tìm thấy file trong bộ nhớ trình duyệt, vui lòng chọn lại file.");
+      const selectedSheets = Array.from(document.querySelectorAll(".map-sheet-chk:checked")).map(el => el.value);
+      if (!selectedSheets.length) return alert("Vui lòng tích chọn ít nhất 1 Sheet cần nhập.");
       const docType = document.getElementById("map-doc-type").value;
       const headerRow = document.getElementById("map-header-row").value;
       const colMap = {};
       document.querySelectorAll(".map-col-sel").forEach(sel => {
         if (sel.value !== "") colMap[sel.dataset.key] = Number(sel.value);
       });
+      setTaskStatus(`Đang nhập Nháp theo cột đã chọn: ${file.name}...`);
       const res = await fetch("/api/import/mapped", {
         method: "POST",
         headers: {
@@ -2201,19 +2307,34 @@
           "X-Doc-Type": docType,
           "X-Header-Row": headerRow,
           "X-Col-Map": encodeURIComponent(JSON.stringify(colMap)),
+          "X-Sheets": encodeURIComponent(JSON.stringify(selectedSheets)),
         },
         body: file,
       });
       const d = await res.json();
-      if (!res.ok) return alert(d.error || "Lỗi nhập file");
+      if (!res.ok) {
+        clearTaskStatus("❌ Lỗi nhập file");
+        return alert(d.error || "Lỗi nhập file");
+      }
       closeModal("modal-mapper");
-      document.getElementById("import-log").innerHTML += `
-        <div style="padding:8px; background:#ecfdf5; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
-          <strong>${esc(file.name)} (đã chọn cột)</strong>: Đọc được <strong>${d.invoices_parsed}</strong> hóa đơn (mới: ${d.invoices_inserted})
-          và <strong>${d.bank_parsed}</strong> dòng NH (mới: ${d.bank_inserted}).
-        </div>`;
-      toast("Đã nhập dữ liệu theo cột đã chọn!");
+      const invDup = d.invoices_skipped_duplicate || 0;
+      const bankDup = d.bank_skipped_duplicate || 0;
+      const totalDup = invDup + bankDup;
+      const logHtml = totalDup > 0
+        ? `<div style="padding:10px; background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
+            <div style="color:#b45309;">⚠️ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}) — Đã bỏ qua <strong>${invDup}</strong> HĐ &amp; <strong>${bankDup}</strong> GD NH trùng!</div>
+            <div style="margin-top:3px; color:#065f46;">✅ Đã nạp mới vào Khu Nháp: <strong>${d.invoices_inserted}</strong> HĐ và <strong>${d.bank_inserted}</strong> dòng NH.</div>
+          </div>`
+        : `<div style="padding:8px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
+            ✅ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}): Đã nạp mới vào Khu Nháp <strong>${d.invoices_inserted}</strong> hóa đơn và <strong>${d.bank_inserted}</strong> dòng NH.
+          </div>`;
+      document.getElementById("import-log").innerHTML = logHtml + document.getElementById("import-log").innerHTML;
+      toast(totalDup > 0 ? `Đã bỏ qua ${totalDup} dòng trùng, nạp mới ${d.invoices_inserted + d.bank_inserted} dòng!` : "Đã nhập dữ liệu vào Khu Nháp!");
       await refreshAll();
+      clearTaskStatus(`✅ Đã nhập xong: ${file.name}`);
+      if (_importQueue.length) {
+        await openNextImportPreview();
+      }
     }
 
     async function resetAll() {

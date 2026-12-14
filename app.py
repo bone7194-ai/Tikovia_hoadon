@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v44"
+APP_VERSION = "2026-12-14-v45"
 
 from db import (
     BASE_DIR,
@@ -53,6 +53,7 @@ from parsers import (
     parse_rows_with_explicit_mapping,
     save_parsed_records,
     deduplicate_existing_bank_transactions,
+    preview_uploaded_file,
 )
 from reconciler import (
     resolve_bank_customers,
@@ -390,6 +391,15 @@ class AppHandler(BaseHTTPRequestHandler):
                     res["aliases_resolved"] = resolve_bank_customers(conn)
                 return self._send_json(res)
 
+            if path == "/api/import/preview":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                fname = urllib.parse.unquote(self.headers.get("X-Filename", "upload.xlsx"))
+                sheets_hdr = self.headers.get("X-Sheets", "").strip()
+                sel_sheets = json.loads(urllib.parse.unquote(sheets_hdr)) if sheets_hdr else None
+                res = preview_uploaded_file(fname, raw, selected_sheets=sel_sheets)
+                return self._send_json(res)
+
             if path == "/api/import/mapped":
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
@@ -397,8 +407,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 doc_type = self.headers.get("X-Doc-Type", "invoice")
                 header_row = int(self.headers.get("X-Header-Row", "0"))
                 col_map = json.loads(urllib.parse.unquote(self.headers.get("X-Col-Map", "{}")))
+                sheets_hdr = self.headers.get("X-Sheets", "").strip()
+                sel_sheets = json.loads(urllib.parse.unquote(sheets_hdr)) if sheets_hdr else None
                 lstatus = self.headers.get("X-Ledger-Status", "draft").strip() or "draft"
-                rows, _ = read_rows_from_bytes(fname, raw)
+                rows, _ = read_rows_from_bytes(fname, raw, sheet_names=sel_sheets)
                 parsed = parse_rows_with_explicit_mapping(rows, doc_type, header_row, col_map)
                 force_dir = "purchase" if doc_type == "invoice_purchase" else ("sale" if doc_type == "invoice_sale" else None)
                 res = save_parsed_records(fname, parsed, import_mode="mapped", force_direction=force_dir, ledger_status=lstatus)
