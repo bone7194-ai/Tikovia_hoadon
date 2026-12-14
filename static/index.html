@@ -415,6 +415,35 @@
       display: inline-block;
       animation: agySpin 0.8s linear infinite;
     }
+    .xl-flt-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      margin-left: 4px; width: 18px; height: 18px; border-radius: 3px;
+      border: 1px solid #cbd5e1; background: #fff; color: #334155;
+      font-size: 10px; line-height: 1; cursor: pointer; vertical-align: middle;
+      padding: 0;
+    }
+    .xl-flt-btn:hover { background: #e2e8f0; border-color: #94a3b8; }
+    .xl-flt-btn.active { background: #2563eb; border-color: #1d4ed8; color: #fff; }
+    #xl-filter-popup {
+      display: none; position: fixed; z-index: 2000; width: 290px;
+      background: #fff; border: 1px solid #cbd5e1; border-radius: 8px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+      padding: 8px; font-size: 12.5px; color: #1e293b;
+    }
+    #xl-filter-popup .xl-act {
+      display: block; width: 100%; text-align: left; background: none; border: none;
+      padding: 5px 8px; border-radius: 5px; cursor: pointer; font-size: 12.5px; color: #1e293b;
+    }
+    #xl-filter-popup .xl-act:hover { background: #f1f5f9; }
+    #xl-filter-list {
+      max-height: 230px; overflow-y: auto; border: 1px solid #e2e8f0;
+      border-radius: 5px; padding: 4px 6px; margin: 6px 0;
+    }
+    #xl-filter-list label {
+      display: flex; align-items: center; gap: 6px; padding: 3px 2px;
+      cursor: pointer; font-weight: 400; font-size: 12px;
+    }
+    #xl-filter-list label:hover { background: #f8fafc; }
     .row-highlight-warn td { background: #fffbeb !important; }
     .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -832,11 +861,11 @@
                 <th>Số bút toán</th>
                 <th class="num th-sort" onclick="toggleBankSort('credit_amount', this)">Phát sinh Có (Vào) <span class="sort-arrow">⇅</span></th>
                 <th class="num th-sort" onclick="toggleBankSort('debit_amount', this)">Phát sinh Nợ (Chi) <span class="sort-arrow">⇅</span></th>
-                <th class="th-sort" onclick="toggleBankSort('sender', this)">Người chuyển / Đơn vị nhận <span class="sort-arrow">⇅</span></th>
-                <th>Tài khoản / NH</th>
-                <th class="th-sort" onclick="toggleBankSort('canonical_name', this)">KH / NCC đang gán <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleBankSort('sender', this)">Người chuyển / Đơn vị nhận <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-allbank-sender" title="Lọc kiểu Excel (tích chọn nhiều tên)" onclick="openExcelFilter(event, 'allbank', 'sender')">▾</button></th>
+                <th>Tài khoản / NH <button type="button" class="xl-flt-btn" id="xlb-allbank-bank" title="Lọc theo ngân hàng" onclick="openExcelFilter(event, 'allbank', 'bank')">▾</button></th>
+                <th class="th-sort" onclick="toggleBankSort('canonical_name', this)">KH / NCC đang gán <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-allbank-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH/NCC)" onclick="openExcelFilter(event, 'allbank', 'canonical_name')">▾</button></th>
                 <th>HĐ đang khớp</th>
-                <th>Phân loại &amp; Ghi chú</th>
+                <th>Phân loại &amp; Ghi chú <button type="button" class="xl-flt-btn" id="xlb-allbank-tx_category" title="Lọc theo phân loại" onclick="openExcelFilter(event, 'allbank', 'tx_category')">▾</button></th>
                 <th>Nội dung chuyển khoản</th>
                 <th>Thao tác</th>
               </tr>
@@ -1069,8 +1098,8 @@
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Khách hàng chuẩn (HĐ Bán ra)</th>
-                <th>MST</th>
+                <th>Khách hàng chuẩn (HĐ Bán ra) <button type="button" class="xl-flt-btn" id="xlb-ledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH)" onclick="openExcelFilter(event, 'ledger', 'canonical_name')">▾</button></th>
+                <th>MST <button type="button" class="xl-flt-btn" id="xlb-ledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'ledger', 'tax_code')">▾</button></th>
                 <th>Tên NH / Alias đã gắn</th>
                 <th class="num">Số HĐ</th>
                 <th class="num">Số lần CK</th>
@@ -1169,8 +1198,8 @@
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Nhà cung cấp (HĐ Đầu vào)</th>
-                <th>MST</th>
+                <th>Nhà cung cấp (HĐ Đầu vào) <button type="button" class="xl-flt-btn" id="xlb-supledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều NCC)" onclick="openExcelFilter(event, 'supledger', 'canonical_name')">▾</button></th>
+                <th>MST <button type="button" class="xl-flt-btn" id="xlb-supledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'supledger', 'tax_code')">▾</button></th>
                 <th>Tên NH / TK đã gắn</th>
                 <th class="num">Số HĐ Đầu vào</th>
                 <th class="num">Số lần chi NH</th>
@@ -1771,6 +1800,26 @@
         <button class="btn" onclick="openHistoryModal()">🔄 Làm mới</button>
         <button class="btn btn-primary" onclick="closeModal('modal-history')">Đóng</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Excel-style Multi-Select Column Filter Popup -->
+  <div id="xl-filter-popup" onclick="event.stopPropagation()">
+    <button type="button" class="xl-act" onclick="sortFromExcelFilter(1)">↑ Sắp xếp A → Z</button>
+    <button type="button" class="xl-act" onclick="sortFromExcelFilter(-1)">↓ Sắp xếp Z → A</button>
+    <button type="button" class="xl-act" style="color:#b91c1c;" onclick="clearExcelFilterCol()">🧹 Xóa lọc cột này</button>
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:5px 0;" />
+    <input type="text" id="xl-filter-search" placeholder="Tìm nhanh giá trị..." oninput="renderExcelFilterItems()" style="width:100%;padding:5px 8px;border:1px solid #93c5fd;border-radius:4px;font-size:12px;" />
+    <div style="padding:5px 2px 2px 2px;border-bottom:1px solid #f1f5f9;">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;font-size:12px;">
+        <input type="checkbox" id="xl-filter-all" onchange="toggleExcelSelectAll(this.checked)" />
+        <span id="xl-filter-all-label">(Chọn tất cả)</span>
+      </label>
+    </div>
+    <div id="xl-filter-list"></div>
+    <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
+      <button type="button" class="btn btn-sm" onclick="closeExcelFilter()">Hủy</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick="applyExcelFilter()">OK</button>
     </div>
   </div>
 
@@ -3152,9 +3201,155 @@
       }
     }
 
+    const _xlFilters = { allbank: {}, ledger: {}, supledger: {} };
+    let _xlCtx = { tbl: "", col: "", allVals: [], counts: {}, draft: new Set() };
+
+    function _xlValOf(tbl, col, row) {
+      if (tbl === "allbank") {
+        if (col === "sender") return String(row.extracted_sender || row.raw_counterparty || "(Trống)").trim() || "(Trống)";
+        if (col === "bank") return String(row.counterparty_bank || "(Trống)").trim() || "(Trống)";
+        if (col === "canonical_name") return String(row.canonical_name || "(Chưa gán)").trim() || "(Chưa gán)";
+        if (col === "tx_category") {
+          const map = { sale_inflow: "Tiền vào (Thu KH)", debit_expense: "Tiền chi (NCC)", ignored: "Tự nộp / Bỏ qua", debit_ignored: "Chi khác / Bỏ qua" };
+          return map[row.tx_category] || row.tx_category || "(Trống)";
+        }
+      }
+      if (col === "tax_code") return String(row.tax_code || "(Trống)").trim() || "(Trống)";
+      return String(row[col] || "(Trống)").trim() || "(Trống)";
+    }
+
+    function _xlRowsFor(tbl) {
+      if (tbl === "allbank") return state.allBank || [];
+      if (tbl === "ledger") return state.customerLedger || [];
+      if (tbl === "supledger") return state.supplierLedger || [];
+      return [];
+    }
+
+    function _xlRerender(tbl) {
+      if (tbl === "allbank") resetPageAndRender("allbank", renderAllBank);
+      else if (tbl === "ledger") resetPageAndRender("ledger", renderCustomerLedger);
+      else if (tbl === "supledger") resetPageAndRender("supledger", renderSupplierLedger);
+    }
+
+    function _passXlFilters(tbl, row) {
+      const fMap = _xlFilters[tbl] || {};
+      for (const col of Object.keys(fMap)) {
+        const set = fMap[col];
+        if (set && set.size >= 0 && !set.has(_xlValOf(tbl, col, row))) return false;
+      }
+      return true;
+    }
+
+    function openExcelFilter(ev, tbl, col) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const popup = document.getElementById("xl-filter-popup");
+      const rows = _xlRowsFor(tbl);
+      const counts = {};
+      for (const r of rows) {
+        const v = _xlValOf(tbl, col, r);
+        counts[v] = (counts[v] || 0) + 1;
+      }
+      const allVals = Object.keys(counts).sort((a, b) => a.localeCompare(b, "vi"));
+      const existing = _xlFilters[tbl]?.[col];
+      _xlCtx = {
+        tbl,
+        col,
+        allVals,
+        counts,
+        draft: existing ? new Set(existing) : new Set(allVals),
+      };
+      document.getElementById("xl-filter-search").value = "";
+      renderExcelFilterItems();
+
+      const rect = ev.currentTarget.getBoundingClientRect();
+      popup.style.display = "block";
+      const left = Math.min(window.innerWidth - 305, Math.max(8, rect.left - 180));
+      const top = Math.min(window.innerHeight - 360, rect.bottom + 4);
+      popup.style.left = `${left}px`;
+      popup.style.top = `${top}px`;
+      setTimeout(() => document.getElementById("xl-filter-search")?.focus(), 20);
+    }
+
+    function renderExcelFilterItems() {
+      const q = (document.getElementById("xl-filter-search")?.value || "").trim();
+      const visible = q ? _xlCtx.allVals.filter(v => matchVN(v, q)) : _xlCtx.allVals;
+      const shown = visible.slice(0, 350);
+      const allChecked = visible.length > 0 && visible.every(v => _xlCtx.draft.has(v));
+      const allEl = document.getElementById("xl-filter-all");
+      if (allEl) allEl.checked = allChecked;
+      const lblEl = document.getElementById("xl-filter-all-label");
+      if (lblEl) lblEl.textContent = `(Chọn tất cả: ${visible.length} mục)`;
+
+      const listEl = document.getElementById("xl-filter-list");
+      listEl.innerHTML = shown.map((v, i) => {
+        const chk = _xlCtx.draft.has(v) ? "checked" : "";
+        return `<label><input type="checkbox" class="xl-item-chk" data-idx="${i}" ${chk} onchange="toggleExcelItem(${i}, this.checked)" /><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(v)}">${esc(v)}</span><span class="muted">(${_xlCtx.counts[v] || 0})</span></label>`;
+      }).join("") + (visible.length > 350 ? `<div class="muted" style="padding:4px;font-size:11px;">Đang hiện 350/${visible.length} mục — gõ vào ô tìm để lọc chính xác.</div>` : "");
+      _xlCtx._shown = shown;
+      _xlCtx._visible = visible;
+    }
+
+    function toggleExcelItem(idx, checked) {
+      const v = _xlCtx._shown?.[idx];
+      if (v === undefined) return;
+      if (checked) _xlCtx.draft.add(v);
+      else _xlCtx.draft.delete(v);
+    }
+
+    function toggleExcelSelectAll(checked) {
+      const vis = _xlCtx._visible || _xlCtx.allVals;
+      if (checked) vis.forEach(v => _xlCtx.draft.add(v));
+      else vis.forEach(v => _xlCtx.draft.delete(v));
+      renderExcelFilterItems();
+    }
+
+    function applyExcelFilter() {
+      const { tbl, col, allVals, draft } = _xlCtx;
+      if (draft.size === allVals.length) {
+        delete _xlFilters[tbl][col];
+      } else {
+        _xlFilters[tbl][col] = new Set(draft);
+      }
+      const btn = document.getElementById(`xlb-${tbl}-${col}`);
+      if (btn) btn.classList.toggle("active", Boolean(_xlFilters[tbl][col]));
+      closeExcelFilter();
+      _xlRerender(tbl);
+    }
+
+    function clearExcelFilterCol() {
+      const { tbl, col } = _xlCtx;
+      delete _xlFilters[tbl][col];
+      const btn = document.getElementById(`xlb-${tbl}-${col}`);
+      if (btn) btn.classList.remove("active");
+      closeExcelFilter();
+      _xlRerender(tbl);
+    }
+
+    function sortFromExcelFilter(dir) {
+      const { tbl, col } = _xlCtx;
+      if (tbl === "allbank") {
+        _bankSort = { key: col === "bank" ? "counterparty_bank" : col, dir };
+      } else if (tbl === "ledger") {
+        state.customerLedger.sort((a, b) => String(a[col] || "").localeCompare(String(b[col] || ""), "vi") * dir);
+      } else if (tbl === "supledger") {
+        state.supplierLedger.sort((a, b) => String(a[col] || "").localeCompare(String(b[col] || ""), "vi") * dir);
+      }
+      closeExcelFilter();
+      _xlRerender(tbl);
+    }
+
+    function closeExcelFilter() {
+      const popup = document.getElementById("xl-filter-popup");
+      if (popup) popup.style.display = "none";
+    }
+    document.addEventListener("click", closeExcelFilter);
+
     function clearAllBankFilters() {
       ["filter-allbank-lstatus", "filter-allbank-dir", "filter-allbank-cat", "filter-allbank-assign"].forEach(id => { const el = document.getElementById(id); if (el) el.value = "all"; });
       ["allbank-date-from", "allbank-date-to", "search-allbank", "cf-bank-date", "cf-bank-txno", "cf-bank-cred", "cf-bank-deb", "cf-bank-sender", "cf-bank-acc", "cf-bank-party", "cf-bank-inv", "cf-bank-note", "cf-bank-details"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
+      _xlFilters.allbank = {};
+      document.querySelectorAll("[id^='xlb-allbank-']").forEach(b => b.classList.remove("active"));
       _bankSort = { key: "", dir: -1 };
       resetPageAndRender("allbank", renderAllBank);
     }
@@ -3202,6 +3397,7 @@
         if (cfInv && !matchVN(b.matched_invoices || "", cfInv)) return false;
         if (cfNote && !matchVN(`${b.tx_category} ${b.note || ""}`, cfNote)) return false;
         if (cfDetails && !matchVN(b.details, cfDetails)) return false;
+        if (!_passXlFilters("allbank", b)) return false;
         if (!qRaw) return true;
         return matchVN(`${b.tx_no} ${fmtDateVN(b.tx_datetime)} ${b.extracted_sender} ${b.raw_counterparty} ${b.counterparty_account} ${b.counterparty_bank} ${b.canonical_name || ""} ${b.matched_invoices || ""} ${b.details} ${b.note || ""} ${b.credit_amount} ${b.debit_amount}`, qRaw);
       });
@@ -3597,6 +3793,7 @@
         if (st === "debt" && c.balance <= 0) return false;
         if (st === "overpaid" && c.balance >= 0) return false;
         if (st === "settled" && c.balance !== 0) return false;
+        if (!_passXlFilters("ledger", c)) return false;
         if (!qRaw) return true;
         const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
         return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
@@ -3693,6 +3890,7 @@
         if (st === "debt" && c.balance <= 0) return false;
         if (st === "overpaid" && c.balance >= 0) return false;
         if (st === "settled" && c.balance !== 0) return false;
+        if (!_passXlFilters("supledger", c)) return false;
         if (!qRaw) return true;
         const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
         return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
