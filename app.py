@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v32"
+APP_VERSION = "2026-12-14-v33"
 
 from db import (
     BASE_DIR,
@@ -1181,66 +1181,56 @@ class AppHandler(BaseHTTPRequestHandler):
                 params,
             ).fetchall()
 
-            # Trừ thêm phần đã thanh toán bằng Tiền mặt / Bù trừ (manual_payments)
-            # VÀ phần tiền CK ngân hàng trả dư / gối đầu chưa phân bổ hết vào HĐ khác của cùng KH/NCC
-            mp_where = "WHERE substr(pay_date, 1, 4) = ?" if (yr and yr.isdigit()) else ""
-            mp_params = [yr] if (yr and yr.isdigit()) else []
-            mp_rows = conn.execute(
-                f"""
-                SELECT customer_id, COALESCE(direction, 'sale') AS direction, SUM(amount) AS tot
-                FROM manual_payments
-                {mp_where}
-                GROUP BY customer_id, COALESCE(direction, 'sale')
-                """,
-                mp_params,
-            ).fetchall()
-            pool_avail: dict[tuple, int] = {
-                (r["customer_id"], r["direction"]): int(r["tot"] or 0)
-                for r in mp_rows
-            }
+            # Đồng bộ tuyệt đối với Sổ Công Nợ: tổng tiền "Còn chưa khớp" của mỗi KH/NCC
+            # KHÔNG BAO GIỜ vượt quá công nợ thực tế còn lại (đã trừ đủ NH, Tiền mặt/Bù trừ, làm tròn, CK gối đầu/gắn trùng HĐ)
+            bal_by_party: dict[tuple, int] = {}
+            for d_val in ("sale", "purchase"):
+                for s in get_customer_ledger_summary(
+                    only_with_invoices=False,
+                    direction=d_val,
+                    year=yr,
+                    include_opening=False,
+                    include_draft=(lstatus != "posted"),
+                ):
+                    bal_by_party[(s["customer_id"], d_val)] = max(0, int(s.get("balance") or 0))
 
-            b_yr_sql = "AND substr(b.tx_date, 1, 4) = ?" if (yr and yr.isdigit()) else ""
-            b_yr_p = [yr] if (yr and yr.isdigit()) else []
-            for dir_val, tx_cat, amt_col in (("sale", "sale_inflow", "credit_amount"), ("purchase", "debit_expense", "debit_amount")):
-                bank_excess_rows = conn.execute(
-                    f"""
-                    SELECT b.customer_id,
-                           SUM(MAX(0, b.{amt_col} - COALESCE(u.used, 0))) AS excess
-                    FROM bank_transactions b
-                    LEFT JOIN (
-                        SELECT bank_tx_id, SUM(matched_amount) AS used
-                        FROM reconciliations
-                        GROUP BY bank_tx_id
-                    ) u ON u.bank_tx_id = b.id
-                    WHERE b.customer_id IS NOT NULL
-                      AND b.tx_category = ?
-                      AND b.{amt_col} > 0
-                      {b_yr_sql}
-                    GROUP BY b.customer_id
-                    HAVING excess > 0
-                    """,
-                    [tx_cat, *b_yr_p],
-                ).fetchall()
-                for br in bank_excess_rows:
-                    key = (br["customer_id"], dir_val)
-                    pool_avail[key] = pool_avail.get(key, 0) + int(br["excess"] or 0)
+        # Tính tổng rem thô của từng (customer_id, direction) để quy đổi phần đã thanh toán (extra_pool) theo FIFO
+        raw_rem_sum: dict[tuple, int] = {}
+        row_dicts = [dict(r) for r in rows]
+        for d in row_dicts:
+            cid = d.get("customer_id")
+            dir_val = d.get("direction") or "sale"
+            rem = int(d.get("total_amount") or 0) - int(d.get("settled_amount") or 0)
+            if cid and rem > 0:
+                key = (cid, dir_val)
+                raw_rem_sum[key] = raw_rem_sum.get(key, 0) + rem
+
+        pool_avail: dict[tuple, int] = {}
+        for key, rsum in raw_rem_sum.items():
+            actual_debt = bal_by_party.get(key, rsum)
+            if actual_debt <= 1000:
+                pool_avail[key] = rsum  # Đã tất toán (<= 1.000đ làm tròn) -> bỏ khỏi danh sách chưa thu/chi
+            else:
+                pool_avail[key] = max(0, rsum - actual_debt)
 
         out = []
-        for r in rows:
-            d = dict(r)
+        for d in row_dicts:
             cid = d.get("customer_id")
             dir_val = d.get("direction") or "sale"
             rec_settled = int(d.get("settled_amount") or 0)
             tot_amt = int(d.get("total_amount") or 0)
             rem = tot_amt - rec_settled
             if cid and rem > 0:
-                avail = pool_avail.get((cid, dir_val), 0)
-                if avail >= rem - 1000:
-                    pool_avail[(cid, dir_val)] = max(0, avail - rem)
+                key = (cid, dir_val)
+                if bal_by_party.get(key, rem) <= 1000:
+                    continue
+                avail = pool_avail.get(key, 0)
+                if avail >= rem:
+                    pool_avail[key] = avail - rem
                     continue
                 elif avail > 0:
                     d["settled_amount"] = rec_settled + avail
-                    pool_avail[(cid, dir_val)] = 0
+                    pool_avail[key] = 0
             out.append(d)
         self._send_json(out)
 
