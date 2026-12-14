@@ -663,6 +663,7 @@ def get_customer_ledger_detail(
                     "bank_sender": sender,
                     "debit": 0,
                     "credit": tx_amt,  # Đã thu / Đã chi trả
+                    "matched_invoices": tx["matched_invoices"] or "",
                     "note": tx["alias_note"] or (tx["matched_invoices"] and f"Khớp HĐ: {tx['matched_invoices']}") or (tx["details"] or "")[:100],
                     "user_note": (tx["note"] or "").strip(),
                 }

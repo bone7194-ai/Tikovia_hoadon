@@ -520,7 +520,7 @@
         4. Chưa Khớp NH <span class="tab-badge" id="badge-unmatched">0</span>
       </button>
       <button class="tab-btn" data-tab="tab-matches" onclick="switchTab('tab-matches', this)">
-        5. Đã Khớp (NH ↔ HĐ) <span class="tab-badge" id="badge-matches">0</span>
+        5. Đã Khớp &amp; Lịch Sử Ghép <span class="tab-badge" id="badge-matches">0</span>
       </button>
       <button class="tab-btn" data-tab="tab-ledger" onclick="switchTab('tab-ledger', this)">
         6. Công Nợ Khách Hàng <span class="tab-badge" id="badge-ledger">0</span>
@@ -969,10 +969,16 @@
             </select>
             <select id="filter-match-conf" onchange="resetPageAndRender('matches', renderMatches)">
               <option value="all">Tất cả cặp đã khớp</option>
+              <option value="manual">🛠 Chỉ ghép thủ công (Lịch sử bạn thao tác)</option>
               <option value="needs_alias">⚠ Khác tên — Cần lưu quy đổi (Alias)</option>
               <option value="high">Khớp chắc chắn (Tên / Alias / Số HĐ)</option>
               <option value="medium">Khớp theo thứ tự &amp; số tiền</option>
-              <option value="manual">Ghép thủ công</option>
+            </select>
+            <select id="sort-matches" onchange="resetPageAndRender('matches', renderMatches)" title="Thứ tự sắp xếp lịch sử ghép">
+              <option value="recent_match">🕒 Mới ghép gần nhất</option>
+              <option value="needs_alias_first">⚠ Ưu tiên cần lưu Alias</option>
+              <option value="tx_desc">📅 Ngày GD NH mới nhất</option>
+              <option value="tx_asc">📅 Ngày GD NH cũ nhất</option>
             </select>
             <input type="date" id="match-date-from" onchange="resetPageAndRender('matches', renderMatches)" title="Từ ngày" />
             <span class="muted">→</span>
@@ -3215,6 +3221,7 @@
       const dFrom = document.getElementById("match-date-from").value;
       const dTo = document.getElementById("match-date-to").value;
       const qRaw = document.getElementById("search-matches").value.trim();
+      const sortMode = document.getElementById("sort-matches")?.value || "recent_match";
       const filtered = state.matches.filter(m => {
         if (lsF !== "all" && (m.ledger_status || "posted") !== lsF) return false;
         const mDir = m.inv_direction || "sale";
@@ -3229,6 +3236,20 @@
         if (!qRaw) return true;
         const bAmt = mDir === "purchase" ? m.debit_amount : m.credit_amount;
         return matchVN(`${m.invoice_no} ${m.series} ${fmtDateVN(m.tx_datetime)} ${fmtDateVN(m.invoice_date)} ${m.extracted_sender} ${m.raw_counterparty} ${m.buyer_name} ${m.seller_name} ${m.canonical_name || ""} ${m.tx_no} ${bAmt} ${m.total_amount} ${m.note || ""}`, qRaw);
+      });
+      filtered.sort((a, b) => {
+        if (sortMode === "recent_match") {
+          const ca = a.created_at || "";
+          const cb = b.created_at || "";
+          if (cb !== ca) return cb.localeCompare(ca);
+          return (b.id || 0) - (a.id || 0);
+        }
+        if (sortMode === "tx_desc") return (b.tx_datetime || "").localeCompare(a.tx_datetime || "");
+        if (sortMode === "tx_asc") return (a.tx_datetime || "").localeCompare(b.tx_datetime || "");
+        const na = a.confidence === "needs_alias" ? 0 : 1;
+        const nb = b.confidence === "needs_alias" ? 0 : 1;
+        if (na !== nb) return na - nb;
+        return (a.tx_datetime || "").localeCompare(b.tx_datetime || "");
       });
       const sumBank = filtered.reduce((acc, x) => acc + ((x.inv_direction === "purchase" ? x.debit_amount : x.credit_amount) || 0), 0);
       document.getElementById("matches-summary").textContent = `Tổng lọc: ${filtered.length} cặp • ${fmtMoney(sumBank)}`;
@@ -3277,11 +3298,15 @@
             ${m.canonical_name ? `<span class="badge badge-info">${esc(m.canonical_name)}</span>` : ""}
             <div class="muted">${esc(m.note)}</div>
           </td>
-          <td><span class="badge ${needsAlias ? "badge-warn" : "badge-success"}">${methodLabels[m.match_method] || m.match_method}</span></td>
+          <td>
+            <span class="badge ${needsAlias ? "badge-warn" : (m.match_method === "manual" ? "badge-info" : "badge-success")}">${methodLabels[m.match_method] || m.match_method}</span>
+            ${m.created_at ? `<div class="muted" style="font-size:11px;margin-top:2px;">🕒 ${esc(fmtDateVN(m.created_at).slice(0, 16))}</div>` : ""}
+          </td>
           <td style="white-space:nowrap;">
             <div class="chip-row">
               ${needsAlias || (!m.resolved_customer_id && sender) ? `<button class="btn btn-sm btn-warn" onclick="openMatchAliasModal(${m.id})">Lưu Alias</button>` : ""}
-              <button class="btn btn-sm" onclick="unmatch(${m.id})">Hủy ghép</button>
+              <button class="btn btn-sm btn-primary" title="Hủy cặp ghép này và mở ngay bảng chọn lại hóa đơn đúng" onclick="editMatchPair(${m.id}, ${m.bank_tx_id})">✏️ Sửa ghép</button>
+              <button class="btn btn-sm btn-danger" onclick="unmatch(${m.id})">Hủy ghép</button>
             </div>
           </td>
         </tr>`;
@@ -3742,17 +3767,22 @@
              </div>`
           : "";
         const isUnmatchedInv = ev.kind === "invoice" && !ev.matched_tx_ref && (ev.debit || 0) > 0;
+        const isUnmatchedBank = ev.kind === "bank" && !ev.matched_invoices && ev.bank_tx_id;
         const mainActionBtn = ev.kind === "invoice"
           ? `${isUnmatchedInv ? `<button class="btn btn-sm btn-primary" onclick="openInvBankMatchModal(${ev.invoice_id}, '${dirStr}', ${cid}, '${esc(ev.ref)}', '${esc(ev.date)}', ${ev.debit || 0})">🔗 Ghép NH</button>` : ""}<button class="btn btn-sm btn-success" onclick="openManualPayModal('${dirStr}', {customerId:${cid}, date:'${esc(ev.date)}', amount:${remInvAmt}, ref:'${esc(ev.ref)}'})">💵 ${isPur ? "Chi TM / Bù trừ" : "Thu TM / Bù trừ"}</button>`
-          : (ev.kind === "manual" && ev.manual_payment_id
-            ? `<button class="btn btn-sm btn-danger" onclick="deleteManualPay(${ev.manual_payment_id})">🗑 Xóa phiếu</button>`
-            : "");
+          : (isUnmatchedBank
+            ? `<button class="btn btn-sm btn-primary" onclick="openMatchModal(${ev.bank_tx_id})">🔗 Ghép HĐ</button>`
+            : (ev.kind === "manual" && ev.manual_payment_id
+              ? `<button class="btn btn-sm btn-danger" onclick="deleteManualPay(${ev.manual_payment_id})">🗑 Xóa phiếu</button>`
+              : ""));
         const rowActionHtml = (mainActionBtn || noteBtnHtml)
           ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">${mainActionBtn}${noteBtnHtml}</div>${inlineNoteEditor}`
           : "";
         const sysNoteHtml = isUnmatchedInv
           ? `<div style="display:inline-block;padding:3px 7px;background:#fef2f2;border:1px solid #fca5a5;border-radius:6px;color:#b91c1c;font-weight:600;font-size:12px;">🔴 Chưa khớp NH — ${esc(ev.note)}</div>`
-          : esc(ev.note);
+          : (isUnmatchedBank
+            ? `<div style="display:inline-block;padding:3px 7px;background:#fef2f2;border:1px solid #fca5a5;border-radius:6px;color:#b91c1c;font-weight:600;font-size:12px;">🔴 Chưa ghép HĐ — Đã tính vào công nợ</div><div class="muted" style="margin-top:2px;">${esc(ev.note)}</div>`
+            : esc(ev.note));
 
         return `
         <tr>
@@ -4097,6 +4127,19 @@
       await api(`/api/reconcile/matches/${recId}`, { method: "DELETE" });
       toast("Đã hủy ghép cặp.");
       await refreshAll();
+    }
+
+    async function editMatchPair(recId, bankTxId) {
+      setTaskStatus("Đang hủy cặp cũ để chọn lại hóa đơn...");
+      try {
+        await api(`/api/reconcile/matches/${recId}`, { method: "DELETE" });
+        await refreshAll();
+        clearTaskStatus("Đã mở lại giao dịch để sửa ghép");
+        await openMatchModal(bankTxId);
+      } catch (err) {
+        clearTaskStatus("❌ Lỗi sửa ghép");
+        toast("Lỗi: " + err.message);
+      }
     }
 
     let _mmContext = { txId: null, isPur: false, txAmt: 0, targetDir: "sale", sugs: [], selectedIds: new Set() };
