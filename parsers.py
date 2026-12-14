@@ -1102,21 +1102,83 @@ def save_parsed_records(
                     )
                     items_inserted += 1
 
+        # Preload existing bank transaction fingerprints to catch BOTH exact tx_no duplicates
+        # AND cross-file duplicates (e.g. raw bank 'FT263...' vs manually-filled 'AUTO-...')!
+        def _is_auto_tx(tno: str) -> bool:
+            return str(tno or "").upper().startswith("AUTO-")
+
+        existing_by_txno: dict[str, dict] = {}
+        existing_by_fp: dict[tuple, list[dict]] = {}
+        for er in conn.execute(
+            "SELECT id, tx_no, tx_datetime, debit_amount, credit_amount, details, explicit_invoice_ref, note, counterparty_account, counterparty_bank, customer_id FROM bank_transactions"
+        ).fetchall():
+            ed = dict(er)
+            existing_by_txno[ed["tx_no"]] = ed
+            fp = (str(ed["tx_datetime"] or "").strip(), int(ed["debit_amount"] or 0), int(ed["credit_amount"] or 0))
+            existing_by_fp.setdefault(fp, []).append(ed)
+
         for tx in parsed["bank_transactions"]:
-            existing = conn.execute(
-                "SELECT id, explicit_invoice_ref FROM bank_transactions WHERE tx_no = ?", (tx["tx_no"],)
-            ).fetchone()
+            tx_no = tx["tx_no"]
+            tx_dt = str(tx["tx_datetime"] or "").strip()
+            tx_deb = int(tx["debit_amount"] or 0)
+            tx_cred = int(tx["credit_amount"] or 0)
+            tx_norm_det = normalize_text(tx.get("details") or "")
+            fp = (tx_dt, tx_deb, tx_cred)
+
+            existing = existing_by_txno.get(tx_no)
+            if not existing:
+                cands = existing_by_fp.get(fp) or []
+                has_exact_time = len(tx_dt) >= 19 and not tx_dt.endswith("00:00:00")
+                for c in cands:
+                    c_norm_det = normalize_text(c.get("details") or "")
+                    if has_exact_time:
+                        # Exact timestamp down to the second + exact debit/credit amount
+                        # Require either one is AUTO- or details match/overlap
+                        if _is_auto_tx(tx_no) or _is_auto_tx(c["tx_no"]) or (tx_norm_det and tx_norm_det == c_norm_det):
+                            existing = c
+                            break
+                    else:
+                        if tx_norm_det and tx_norm_det == c_norm_det:
+                            existing = c
+                            break
+
             if existing:
-                if tx.get("explicit_invoice_ref") and not existing["explicit_invoice_ref"]:
-                    conn.execute(
-                        "UPDATE bank_transactions SET explicit_invoice_ref = ?, note = CASE WHEN note = '' THEN ? ELSE note END WHERE id = ?",
-                        (tx["explicit_invoice_ref"], tx.get("note", ""), existing["id"]),
-                    )
+                updates = []
+                up_params = []
+                # If existing has AUTO- tx_no and new file has real bank FT... tx_no -> upgrade tx_no
+                if _is_auto_tx(existing["tx_no"]) and not _is_auto_tx(tx_no) and tx_no not in existing_by_txno:
+                    old_txno = existing["tx_no"]
+                    updates.append("tx_no = ?")
+                    up_params.append(tx_no)
+                    existing["tx_no"] = tx_no
+                    existing_by_txno.pop(old_txno, None)
+                    existing_by_txno[tx_no] = existing
+                if tx.get("explicit_invoice_ref") and not (existing.get("explicit_invoice_ref") or ""):
+                    updates.append("explicit_invoice_ref = ?")
+                    up_params.append(tx["explicit_invoice_ref"])
+                    existing["explicit_invoice_ref"] = tx["explicit_invoice_ref"]
+                if tx.get("note") and not (existing.get("note") or ""):
+                    updates.append("note = ?")
+                    up_params.append(tx["note"])
+                    existing["note"] = tx["note"]
+                if tx.get("counterparty_account") and not (existing.get("counterparty_account") or ""):
+                    updates.append("counterparty_account = ?")
+                    up_params.append(tx["counterparty_account"])
+                    existing["counterparty_account"] = tx["counterparty_account"]
+                if tx.get("counterparty_bank") and not (existing.get("counterparty_bank") or ""):
+                    updates.append("counterparty_bank = ?")
+                    up_params.append(tx["counterparty_bank"])
+                    existing["counterparty_bank"] = tx["counterparty_bank"]
+                if updates:
+                    up_params.append(existing["id"])
+                    conn.execute(f"UPDATE bank_transactions SET {', '.join(updates)} WHERE id = ?", up_params)
+
                 bank_skipped += 1
-                if len(bank_dup_samples) < 8 and tx["tx_no"] not in bank_dup_samples:
-                    bank_dup_samples.append(tx["tx_no"])
+                if len(bank_dup_samples) < 8 and tx_no not in bank_dup_samples:
+                    bank_dup_samples.append(tx_no)
                 continue
-            conn.execute(
+
+            cur_tx = conn.execute(
                 """
                 INSERT INTO bank_transactions (
                     tx_no, tx_datetime, tx_date, accounting_date,
@@ -1126,13 +1188,28 @@ def save_parsed_records(
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    tx["tx_no"], tx["tx_datetime"], tx["tx_date"], tx["accounting_date"],
-                    tx["debit_amount"], tx["credit_amount"], tx["details"], tx["raw_counterparty"],
+                    tx_no, tx["tx_datetime"], tx["tx_date"], tx["accounting_date"],
+                    tx_deb, tx_cred, tx["details"], tx["raw_counterparty"],
                     tx["extracted_sender"], tx["counterparty_account"], tx["counterparty_bank"],
                     tx["tx_category"], tx.get("explicit_invoice_ref", ""), tx.get("note", ""),
                     filename, batch_id, lstatus, now_iso(),
                 ),
             )
+            new_row = {
+                "id": cur_tx.lastrowid,
+                "tx_no": tx_no,
+                "tx_datetime": tx_dt,
+                "debit_amount": tx_deb,
+                "credit_amount": tx_cred,
+                "details": tx.get("details") or "",
+                "explicit_invoice_ref": tx.get("explicit_invoice_ref") or "",
+                "note": tx.get("note") or "",
+                "counterparty_account": tx.get("counterparty_account") or "",
+                "counterparty_bank": tx.get("counterparty_bank") or "",
+                "customer_id": None,
+            }
+            existing_by_txno[tx_no] = new_row
+            existing_by_fp.setdefault(fp, []).append(new_row)
             bank_inserted += 1
 
         if batch_id is not None:
@@ -1173,6 +1250,135 @@ def save_parsed_records(
         res["total_rows"] = parsed.get("total_rows", 0)
         res["preview_rows"] = parsed.get("preview_rows", [])
     return res
+
+
+def deduplicate_existing_bank_transactions(conn) -> dict[str, Any]:
+    """
+    Safely detect and merge existing duplicate bank_transactions caused by importing
+    two different Excel formats (e.g. raw bank 'FT263...' vs manually-filled 'AUTO-...').
+    Keeps all reconciliations, real tx_no, explicit_invoice_ref, notes, account/bank, and customer_id.
+    """
+    def _is_auto(tno: str) -> bool:
+        return str(tno or "").upper().startswith("AUTO-")
+
+    rows = conn.execute(
+        """
+        SELECT b.*,
+               (SELECT COUNT(*) FROM reconciliations r WHERE r.bank_tx_id = b.id) AS rec_cnt
+        FROM bank_transactions b
+        ORDER BY b.id ASC
+        """
+    ).fetchall()
+
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        dt = str(d["tx_datetime"] or "").strip()
+        fp = (dt, int(d["debit_amount"] or 0), int(d["credit_amount"] or 0))
+        groups.setdefault(fp, []).append(d)
+
+    merged_groups = 0
+    removed_count = 0
+    removed_samples: list[str] = []
+
+    for (dt, deb, cred), items in groups.items():
+        if len(items) < 2:
+            continue
+        has_exact_time = len(dt) >= 19 and not dt.endswith("00:00:00")
+        # If no exact second timestamp, group strictly by normalized details to avoid collapsing distinct transfers
+        if has_exact_time:
+            subgroups = [items]
+        else:
+            by_det: dict[str, list[dict]] = {}
+            for it in items:
+                nd = normalize_text(it.get("details") or "")
+                if nd:
+                    by_det.setdefault(nd, []).append(it)
+            subgroups = [g for g in by_det.values() if len(g) >= 2]
+
+        for sg in subgroups:
+            if len(sg) < 2:
+                continue
+            # Require at least one AUTO- row OR identical normalized details
+            has_auto = any(_is_auto(x["tx_no"]) for x in sg)
+            norm_dets = {normalize_text(x.get("details") or "") for x in sg}
+            if not has_auto and (len(norm_dets) > 1 or "" in norm_dets):
+                continue
+
+            # Pick keeper: prefer row with reconciliations > real tx_no > explicit_invoice_ref > account > lowest id
+            sg.sort(
+                key=lambda x: (
+                    1 if (x.get("rec_cnt") or 0) > 0 else 0,
+                    0 if _is_auto(x["tx_no"]) else 1,
+                    1 if (x.get("explicit_invoice_ref") or "").strip() else 0,
+                    1 if (x.get("counterparty_account") or "").strip() else 0,
+                    -(x["id"]),
+                ),
+                reverse=True,
+            )
+            keeper = sg[0]
+            dups = sg[1:]
+
+            best_txno = keeper["tx_no"]
+            best_exp = (keeper.get("explicit_invoice_ref") or "").strip()
+            best_note = (keeper.get("note") or "").strip()
+            best_acc = (keeper.get("counterparty_account") or "").strip()
+            best_bank = (keeper.get("counterparty_bank") or "").strip()
+            best_cid = keeper.get("customer_id")
+            best_sender = (keeper.get("extracted_sender") or "").strip()
+            best_status = keeper.get("ledger_status") or "draft"
+
+            for dup in dups:
+                if _is_auto(best_txno) and not _is_auto(dup["tx_no"]):
+                    best_txno = dup["tx_no"]
+                if not best_exp and (dup.get("explicit_invoice_ref") or "").strip():
+                    best_exp = dup["explicit_invoice_ref"].strip()
+                if not best_note and (dup.get("note") or "").strip():
+                    best_note = dup["note"].strip()
+                if not best_acc and (dup.get("counterparty_account") or "").strip():
+                    best_acc = dup["counterparty_account"].strip()
+                if not best_bank and (dup.get("counterparty_bank") or "").strip():
+                    best_bank = dup["counterparty_bank"].strip()
+                if best_cid is None and dup.get("customer_id") is not None:
+                    best_cid = dup["customer_id"]
+                if not best_sender and (dup.get("extracted_sender") or "").strip():
+                    best_sender = dup["extracted_sender"].strip()
+                if dup.get("ledger_status") == "posted":
+                    best_status = "posted"
+
+                # Move any reconciliations from dup to keeper before deleting dup
+                dup_recs = conn.execute(
+                    "SELECT invoice_id, matched_amount, diff_amount, match_method, confidence, note, created_at FROM reconciliations WHERE bank_tx_id = ?",
+                    (dup["id"],),
+                ).fetchall()
+                for dr in dup_recs:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO reconciliations (
+                            bank_tx_id, invoice_id, matched_amount, diff_amount, match_method, confidence, note, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (keeper["id"], dr["invoice_id"], dr["matched_amount"], dr["diff_amount"], dr["match_method"], dr["confidence"], dr["note"], dr["created_at"]),
+                    )
+                if len(removed_samples) < 12:
+                    removed_samples.append(f"{dup['tx_no']} ({dt}, {deb or cred:,}đ)")
+                conn.execute("DELETE FROM bank_transactions WHERE id = ?", (dup["id"],))
+                removed_count += 1
+
+            # Now update keeper safely (UNIQUE(tx_no) is already freed)
+            conn.execute(
+                """
+                UPDATE bank_transactions
+                SET tx_no = ?, explicit_invoice_ref = ?, note = ?,
+                    counterparty_account = ?, counterparty_bank = ?,
+                    customer_id = ?, extracted_sender = ?, ledger_status = ?
+                WHERE id = ?
+                """,
+                (best_txno, best_exp, best_note, best_acc, best_bank, best_cid, best_sender, best_status, keeper["id"]),
+            )
+            merged_groups += 1
+
+    return {"merged_groups": merged_groups, "removed_count": removed_count, "samples": removed_samples}
 
 
 def import_parsed_data(

@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-14-v41"
+APP_VERSION = "2026-12-14-v42"
 
 from db import (
     BASE_DIR,
@@ -44,7 +44,13 @@ from db import (
     apply_exclusion_rules,
     now_iso,
 )
-from parsers import import_parsed_data, read_rows_from_bytes, parse_rows_with_explicit_mapping, save_parsed_records
+from parsers import (
+    import_parsed_data,
+    read_rows_from_bytes,
+    parse_rows_with_explicit_mapping,
+    save_parsed_records,
+    deduplicate_existing_bank_transactions,
+)
 from reconciler import (
     resolve_bank_customers,
     run_auto_reconcile,
@@ -589,6 +595,13 @@ class AppHandler(BaseHTTPRequestHandler):
                     if body.get("add_self_alias"):
                         add_or_update_alias(conn, cid, alias_name=cname, note=body.get("note", ""))
                 return self._send_json({"customer_id": cid})
+
+            if path == "/api/bank/deduplicate":
+                create_db_backup("pre_bank_dedup", force=True)
+                with get_conn() as conn:
+                    res = deduplicate_existing_bank_transactions(conn)
+                    res["aliases_resolved"] = resolve_bank_customers(conn)
+                return self._send_json(res)
 
             if path == "/api/customers/update":
                 body = self._read_json_body()

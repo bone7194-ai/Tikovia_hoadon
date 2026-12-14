@@ -812,6 +812,7 @@
             <input type="date" id="allbank-date-to" onchange="resetPageAndRender('allbank', renderAllBank)" title="Đến ngày" />
             <input type="text" id="search-allbank" placeholder="Tìm nhanh toàn bảng..." oninput="resetPageAndRender('allbank', renderAllBank)" style="width:210px;" />
             <button class="btn btn-sm" onclick="clearAllBankFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
+            <button class="btn btn-sm btn-warn" onclick="deduplicateBankNow()" title="Tự động gộp &amp; xóa các giao dịch NH bị nạp trùng giữa file sao kê gốc (FT...) và file tự điền (AUTO-...)">🧹 Lọc trùng NH</button>
           </div>
         </div>
         <div class="table-wrap" style="max-height:72vh;">
@@ -2915,6 +2916,24 @@
       ["inv-date-from", "inv-date-to", "search-all-invoices", "cf-inv-date", "cf-inv-no", "cf-inv-party", "cf-inv-total", "cf-inv-rem", "cf-inv-tx"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
       _invSort = { key: "", dir: -1 };
       resetPageAndRender("allinv", renderAllInvoices);
+    }
+
+    async function deduplicateBankNow() {
+      if (!confirm("Hệ thống sẽ tự động gộp & xóa các giao dịch NH bị trùng (cùng ngày giờ chính xác & số tiền giữa mã FT... và AUTO-...), đồng thời giữ lại đầy đủ cặp ghép HĐ, ghi chú và STK. Tiếp tục?")) return;
+      setTaskStatus("Đang quét & lọc các giao dịch ngân hàng bị trùng...");
+      try {
+        const res = await api("/api/bank/deduplicate", { method: "POST" });
+        if (res.removed_count > 0) {
+          toast(`✅ Đã gộp ${res.merged_groups} nhóm & xóa ${res.removed_count} giao dịch NH bị trùng!`);
+        } else {
+          toast("✅ Không có giao dịch NH nào bị trùng!");
+        }
+        await refreshAll();
+        clearTaskStatus(res.removed_count > 0 ? `✅ Đã lọc sạch ${res.removed_count} GD NH trùng` : "✅ Không có GD NH trùng");
+      } catch (err) {
+        clearTaskStatus("❌ Lỗi lọc trùng NH");
+        toast("Lỗi: " + err.message);
+      }
     }
 
     function clearAllBankFilters() {
