@@ -640,13 +640,14 @@
         <div class="card-title" style="flex-wrap:wrap; gap:8px;">
           <span>📜 Khu Kiểm Tra Đợt Nạp Nháp &amp; Lịch Sử Nạp File (<span id="import-history-count">0</span> • <span id="draft-batch-count-lbl" style="color:#b45309;">0 đợt Nháp chờ chốt</span>)</span>
           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="clearImportHistoryFilters()" title="Xóa bộ lọc cột">🔄 Xóa lọc</button>
             <button class="btn btn-sm btn-warn" onclick="openStagingInspector(null)">🔍 Xem toàn bộ Khu Nháp</button>
             <button class="btn btn-sm btn-success" onclick="postSelectedBatches('hist')">✅ Chốt vào Công Nợ</button>
             <button class="btn btn-sm" onclick="unpostSelectedBatches('hist')">↩ Đưa về Nháp</button>
             <button class="btn btn-sm btn-danger" onclick="deleteSelectedBatches('hist')">🗑 Xóa đợt đã tích</button>
           </div>
         </div>
-        <div class="table-wrap" style="max-height:260px;">
+        <div class="table-wrap" style="max-height:320px;">
           <table>
             <thead>
               <tr>
@@ -660,6 +661,18 @@
                 <th class="num">Dòng NH</th>
                 <th class="num">Đã khớp</th>
                 <th>Thao tác nhanh</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th><input type="text" id="cf-hist-status" placeholder="Nháp / Đã chốt..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-year" placeholder="Năm..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-time" placeholder="Ngày nạp..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-file" placeholder="Tên file..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-range" placeholder="Khoảng ngày..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-inv" placeholder=">0..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-bank" placeholder=">0..." oninput="renderImportHistory()" /></th>
+                <th><input type="text" id="cf-hist-match" placeholder=">0..." oninput="renderImportHistory()" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-import-history"></tbody>
@@ -701,22 +714,34 @@
               <option value="purchase">📥 Chỉ HĐ Đầu vào NCC</option>
             </select>
             <input type="text" id="search-unmatched-inv" placeholder="Tìm số HĐ, tên KH/NCC, MST, tiền..." oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" style="width:240px;" />
+            <button class="btn btn-sm" onclick="clearUnmatchedInvFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
             <button class="btn btn-sm" onclick="refreshAll()">↻ Làm mới</button>
           </div>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:68vh;">
           <table>
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Loại HĐ</th>
-                <th>Ngày lập</th>
-                <th>Ký hiệu - Số HĐ</th>
-                <th>Đối tượng / Tên trên HĐ</th>
-                <th>MST</th>
-                <th class="num">Tổng tiền HĐ</th>
-                <th class="num">Còn chưa khớp</th>
+                <th>Loại HĐ <button type="button" class="xl-flt-btn" id="xlb-unminv-direction" title="Lọc theo loại HĐ" onclick="openExcelFilter(event, 'unminv', 'direction')">▾</button></th>
+                <th class="th-sort" onclick="toggleUnmInvSort('invoice_date', this)">Ngày lập <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleUnmInvSort('invoice_no', this)">Ký hiệu - Số HĐ <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleUnmInvSort('party_name', this)">Đối tượng / Tên trên HĐ <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-unminv-party_name" title="Lọc kiểu Excel (tích chọn nhiều KH/NCC)" onclick="openExcelFilter(event, 'unminv', 'party_name')">▾</button></th>
+                <th>MST <button type="button" class="xl-flt-btn" id="xlb-unminv-party_tax" title="Lọc theo MST" onclick="openExcelFilter(event, 'unminv', 'party_tax')">▾</button></th>
+                <th class="num th-sort" onclick="toggleUnmInvSort('total_amount', this)">Tổng tiền HĐ <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleUnmInvSort('remaining_amount', this)">Còn chưa khớp <span class="sort-arrow">⇅</span></th>
                 <th>Trạng thái</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th></th>
+                <th><input type="text" id="cf-unminv-date" placeholder="VD: 12/2025" oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" /></th>
+                <th><input type="text" id="cf-unminv-no" placeholder="Số HĐ..." oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" /></th>
+                <th><input type="text" id="cf-unminv-party" placeholder="Tên KH/NCC..." oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" /></th>
+                <th><input type="text" id="cf-unminv-tax" placeholder="MST..." oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" /></th>
+                <th><input type="text" id="cf-unminv-total" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" /></th>
+                <th><input type="text" id="cf-unminv-rem" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('inv', renderUnmatchedInvoices)" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-unmatched-inv"></tbody>
@@ -776,15 +801,15 @@
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Loại HĐ</th>
+                <th>Loại HĐ <button type="button" class="xl-flt-btn" id="xlb-allinv-direction" title="Lọc theo loại HĐ" onclick="openExcelFilter(event, 'allinv', 'direction')">▾</button></th>
                 <th class="th-sort" onclick="toggleInvSort('invoice_date', this)">Ngày lập <span class="sort-arrow">⇅</span></th>
                 <th class="th-sort" onclick="toggleInvSort('invoice_no', this)">Ký hiệu - Số HĐ <span class="sort-arrow">⇅</span></th>
-                <th>Loại đối tượng</th>
-                <th class="th-sort" onclick="toggleInvSort('party_name', this)">Tên Người mua / Nhà cung cấp &amp; MST <span class="sort-arrow">⇅</span></th>
-                <th class="num">Chưa thuế / VAT</th>
+                <th>Loại đối tượng <button type="button" class="xl-flt-btn" id="xlb-allinv-party_kind" title="Lọc theo loại đối tượng" onclick="openExcelFilter(event, 'allinv', 'party_kind')">▾</button></th>
+                <th class="th-sort" onclick="toggleInvSort('party_name', this)">Tên Người mua / Nhà cung cấp &amp; MST <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-allinv-party_name" title="Lọc kiểu Excel (tích chọn nhiều KH/NCC)" onclick="openExcelFilter(event, 'allinv', 'party_name')">▾</button></th>
+                <th class="num th-sort" onclick="toggleInvSort('amount_before_tax', this)">Chưa thuế / VAT <span class="sort-arrow">⇅</span></th>
                 <th class="num th-sort" onclick="toggleInvSort('total_amount', this)">Tổng tiền HĐ <span class="sort-arrow">⇅</span></th>
                 <th class="num th-sort" onclick="toggleInvSort('remaining_amount', this)">Đã khớp / Còn lại <span class="sort-arrow">⇅</span></th>
-                <th>Trạng thái sử dụng</th>
+                <th>Trạng thái sử dụng <button type="button" class="xl-flt-btn" id="xlb-allinv-usage_status" title="Lọc theo trạng thái sử dụng" onclick="openExcelFilter(event, 'allinv', 'usage_status')">▾</button></th>
                 <th>Bút toán NH khớp</th>
                 <th>Thao tác</th>
               </tr>
@@ -793,12 +818,12 @@
                 <th></th>
                 <th><input type="text" id="cf-inv-date" placeholder="VD: 12/2025" oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
                 <th><input type="text" id="cf-inv-no" placeholder="Số HĐ..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
-                <th></th>
+                <th><input type="text" id="cf-inv-kind" placeholder="Công ty / HKD..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
                 <th><input type="text" id="cf-inv-party" placeholder="Tên, MST, hàng hóa..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
-                <th></th>
+                <th><input type="text" id="cf-inv-pretax" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
                 <th><input type="text" id="cf-inv-total" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('allinv', renderAllInvoices)" title="Gõ số (VD: 550000), hoặc >1000000, <5000000, hoặc 1000000-5000000" /></th>
                 <th><input type="text" id="cf-inv-rem" placeholder=">0 hoặc số..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
-                <th></th>
+                <th><input type="text" id="cf-inv-status" placeholder="Trạng thái..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
                 <th><input type="text" id="cf-inv-tx" placeholder="Số bút toán / Tên NH..." oninput="resetPageAndRender('allinv', renderAllInvoices)" /></th>
                 <th></th>
               </tr>
@@ -917,27 +942,41 @@
             <input type="date" id="bank-date-from" onchange="resetPageAndRender('bank', renderUnmatchedBank)" title="Từ ngày" />
             <span class="muted">→</span>
             <input type="date" id="bank-date-to" onchange="resetPageAndRender('bank', renderUnmatchedBank)" title="Đến ngày" />
-            <input type="text" id="search-bank" placeholder="Tìm tên, số TK, nội dung, số tiền..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" style="width:250px;" />
+            <input type="text" id="search-bank" placeholder="Tìm tên, số TK, nội dung, số tiền..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" style="width:230px;" />
+            <button class="btn btn-sm" onclick="clearUnmatchedBankFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
           </div>
           <div class="toolbar-right">
             <button class="btn btn-sm btn-warn" id="btn-bulk-ignore-bank" onclick="bulkBankCategoryCurrent()">🚫 Bỏ qua các dòng đã tích</button>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap" style="max-height:72vh;">
+          <table style="min-width:1240px;">
             <thead>
               <tr>
                 <th style="width:36px;"><input type="checkbox" id="chk-all-bank" onchange="toggleAllBankRows(this.checked)" /></th>
                 <th class="stt">STT</th>
-                <th>Ngày giờ GD</th>
-                <th>Số bút toán</th>
-                <th class="num" id="th-bank-amt">Số tiền vào</th>
-                <th id="th-bank-party">Người chuyển (đã bóc tách)</th>
-                <th>Tài khoản / NH</th>
-                <th id="th-bank-cust">Khách hàng quy đổi</th>
+                <th class="th-sort" onclick="toggleUnmBankSort('tx_datetime', this)">Ngày giờ GD <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleUnmBankSort('tx_no', this)">Số bút toán <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleUnmBankSort('amount', this)"><span id="th-bank-amt">Số tiền vào</span> <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleUnmBankSort('sender', this)"><span id="th-bank-party">Người chuyển (đã bóc tách)</span> <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-unmbank-sender" title="Lọc kiểu Excel (tích chọn nhiều người chuyển/nhận)" onclick="openExcelFilter(event, 'unmbank', 'sender')">▾</button></th>
+                <th>Tài khoản / NH <button type="button" class="xl-flt-btn" id="xlb-unmbank-bank" title="Lọc theo ngân hàng" onclick="openExcelFilter(event, 'unmbank', 'bank')">▾</button></th>
+                <th class="th-sort" onclick="toggleUnmBankSort('canonical_name', this)"><span id="th-bank-cust">Khách hàng quy đổi</span> <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-unmbank-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH/NCC)" onclick="openExcelFilter(event, 'unmbank', 'canonical_name')">▾</button></th>
                 <th>Nội dung chuyển khoản</th>
-                <th>Phân loại</th>
+                <th>Phân loại <button type="button" class="xl-flt-btn" id="xlb-unmbank-tx_category" title="Lọc theo phân loại" onclick="openExcelFilter(event, 'unmbank', 'tx_category')">▾</button></th>
                 <th>Thao tác</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th></th>
+                <th><input type="text" id="cf-ub-date" placeholder="VD: 09/2025" oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th><input type="text" id="cf-ub-txno" placeholder="Bút toán..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th><input type="text" id="cf-ub-amt" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" title="Gõ số, >1tr, <5tr, hoặc 1tr-5tr" /></th>
+                <th><input type="text" id="cf-ub-sender" placeholder="Tên người chuyển/nhận..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th><input type="text" id="cf-ub-acc" placeholder="Số TK / MB / VCB..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th><input type="text" id="cf-ub-party" placeholder="Tên KH/NCC gán..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th><input type="text" id="cf-ub-details" placeholder="Nội dung CK / Ghi chú..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th><input type="text" id="cf-ub-cat" placeholder="Phân loại..." oninput="resetPageAndRender('bank', renderUnmatchedBank)" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-unmatched-bank"></tbody>
@@ -1012,7 +1051,7 @@
               <option value="high">Khớp chắc chắn (Tên / Alias / Số HĐ)</option>
               <option value="medium">Khớp theo thứ tự &amp; số tiền</option>
             </select>
-            <select id="sort-matches" onchange="resetPageAndRender('matches', renderMatches)" title="Thứ tự sắp xếp lịch sử ghép">
+            <select id="sort-matches" onchange="_matchSort={key:'',dir:-1}; resetPageAndRender('matches', renderMatches)" title="Thứ tự sắp xếp lịch sử ghép">
               <option value="recent_match">🕒 Mới ghép gần nhất</option>
               <option value="needs_alias_first">⚠ Ưu tiên cần lưu Alias</option>
               <option value="tx_desc">📅 Ngày GD NH mới nhất</option>
@@ -1021,28 +1060,43 @@
             <input type="date" id="match-date-from" onchange="resetPageAndRender('matches', renderMatches)" title="Từ ngày" />
             <span class="muted">→</span>
             <input type="date" id="match-date-to" onchange="resetPageAndRender('matches', renderMatches)" title="Đến ngày" />
-            <input type="text" id="search-matches" placeholder="Tìm số HĐ, tên NH, tên HĐ, số tiền..." oninput="resetPageAndRender('matches', renderMatches)" style="width:240px;" />
+            <input type="text" id="search-matches" placeholder="Tìm số HĐ, tên NH, tên HĐ, số tiền..." oninput="resetPageAndRender('matches', renderMatches)" style="width:210px;" />
+            <button class="btn btn-sm" onclick="clearMatchesFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
           </div>
           <div class="toolbar-right">
             <span class="muted" id="matches-summary"></span>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap" style="max-height:72vh;">
+          <table style="min-width:1280px;">
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Loại</th>
-                <th>Ngày GD NH</th>
-                <th>Người chuyển / Nhận trên NH</th>
-                <th class="num">Tiền NH</th>
-                <th>Số HĐ</th>
-                <th>Người mua / NCC trên HĐ</th>
-                <th class="num">Tiền HĐ</th>
-                <th class="num">Lệch</th>
-                <th>KH / NCC chuẩn &amp; Ghi chú</th>
-                <th>Cách khớp</th>
+                <th>Loại <button type="button" class="xl-flt-btn" id="xlb-matches-inv_direction" title="Lọc Bán ra / Đầu vào NCC" onclick="openExcelFilter(event, 'matches', 'inv_direction')">▾</button></th>
+                <th class="th-sort" onclick="toggleMatchSort('tx_datetime', this)">Ngày GD NH <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleMatchSort('sender', this)">Người chuyển / Nhận trên NH <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-matches-sender" title="Lọc kiểu Excel (tích chọn người chuyển/nhận)" onclick="openExcelFilter(event, 'matches', 'sender')">▾</button></th>
+                <th class="num th-sort" onclick="toggleMatchSort('bank_amt', this)">Tiền NH <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleMatchSort('invoice_no', this)">Số HĐ <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleMatchSort('party_name', this)">Người mua / NCC trên HĐ <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-matches-party_name" title="Lọc kiểu Excel (tích chọn tên trên HĐ)" onclick="openExcelFilter(event, 'matches', 'party_name')">▾</button></th>
+                <th class="num th-sort" onclick="toggleMatchSort('total_amount', this)">Tiền HĐ <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleMatchSort('diff_amount', this)">Lệch <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleMatchSort('canonical_name', this)">KH / NCC chuẩn &amp; Ghi chú <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-matches-canonical_name" title="Lọc kiểu Excel (tích chọn KH/NCC chuẩn)" onclick="openExcelFilter(event, 'matches', 'canonical_name')">▾</button></th>
+                <th>Cách khớp <button type="button" class="xl-flt-btn" id="xlb-matches-match_method" title="Lọc theo phương thức khớp" onclick="openExcelFilter(event, 'matches', 'match_method')">▾</button></th>
                 <th>Thao tác</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th></th>
+                <th><input type="text" id="cf-mat-txdate" placeholder="Ngày / Bút toán..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-sender" placeholder="Tên NH / Số TK..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-bankamt" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-invno" placeholder="Số HĐ / Ngày HĐ..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-party" placeholder="Tên trên HĐ..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-invamt" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-diff" placeholder="!=0, >0..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-canon" placeholder="Tên chuẩn / Ghi chú..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th><input type="text" id="cf-mat-method" placeholder="Thủ công, Tên & tiền..." oninput="resetPageAndRender('matches', renderMatches)" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-matches"></tbody>
@@ -1087,28 +1141,43 @@
             <span class="muted">→</span>
             <input type="date" id="cust-date-to" onchange="loadCustomerLedger()" title="Đến ngày" />
             <button class="btn btn-sm" title="Xóa khoảng ngày" onclick="clearLedgerDates('sale')">✕</button>
-            <input type="text" id="search-ledger" placeholder="Tìm tên khách hàng, MST, Alias..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" style="width:220px;" />
+            <input type="text" id="search-ledger" placeholder="Tìm tên khách hàng, MST, Alias..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" style="width:210px;" />
+            <button class="btn btn-sm" onclick="clearCustomerLedgerFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
           </div>
           <div class="toolbar-right">
             <span class="muted" id="cust-ledger-summary"></span>
           </div>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:72vh;">
           <table>
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Khách hàng chuẩn (HĐ Bán ra) <button type="button" class="xl-flt-btn" id="xlb-ledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH)" onclick="openExcelFilter(event, 'ledger', 'canonical_name')">▾</button></th>
-                <th>MST <button type="button" class="xl-flt-btn" id="xlb-ledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'ledger', 'tax_code')">▾</button></th>
+                <th class="th-sort" onclick="toggleLedgerSort('canonical_name', this)">Khách hàng chuẩn (HĐ Bán ra) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-ledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH)" onclick="openExcelFilter(event, 'ledger', 'canonical_name')">▾</button></th>
+                <th class="th-sort" onclick="toggleLedgerSort('tax_code', this)">MST <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-ledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'ledger', 'tax_code')">▾</button></th>
                 <th>Tên NH / Alias đã gắn</th>
-                <th class="num">Số HĐ</th>
-                <th class="num">Số lần CK</th>
-                <th class="num">Dư đầu kỳ</th>
-                <th class="num">Tổng xuất HĐ</th>
-                <th class="num">Đã thu (+khác)</th>
-                <th class="num">Làm tròn</th>
-                <th class="num">Dư cuối kỳ (Phải thu)</th>
+                <th class="num th-sort" onclick="toggleLedgerSort('invoice_count', this)">Số HĐ <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleLedgerSort('bank_tx_count', this)">Số lần CK <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleLedgerSort('opening_balance', this)">Dư đầu kỳ <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleLedgerSort('total_invoiced', this)">Tổng xuất HĐ <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleLedgerSort('total_paid', this)">Đã thu (+khác) <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleLedgerSort('rounding_diff', this)">Làm tròn <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleLedgerSort('balance', this)">Dư cuối kỳ (Phải thu) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-ledger-status_badge" title="Lọc theo trạng thái dư nợ" onclick="openExcelFilter(event, 'ledger', 'status_badge')">▾</button></th>
                 <th>Chi tiết</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th><input type="text" id="cf-led-name" placeholder="Tên KH / Công ty / HKD..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-tax" placeholder="MST..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-alias" placeholder="Tên NH / Số TK..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-invcnt" placeholder=">0..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-bankcnt" placeholder=">0..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-open" placeholder=">0 hoặc số..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-invamt" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-paid" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-round" placeholder="!=0..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-bal" placeholder=">0, <0, =0..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-ledger"></tbody>
@@ -1121,6 +1190,7 @@
         <div class="card-title">
           <span id="ledger-detail-title">Chi tiết công nợ khách hàng</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="clearLedgerDetailFilters('sale')" title="Xóa bộ lọc cột sổ chi tiết">🔄 Xóa lọc</button>
             <button class="btn btn-sm btn-primary" onclick="exportActivePartyExcel('sale')">📥 Xuất Excel KH này</button>
             <button class="btn btn-sm btn-success" onclick="openManualPayModal('sale')">+ Ghi nhận thu tiền mặt / bù trừ</button>
             <button class="btn btn-sm" onclick="document.getElementById('ledger-detail-card').style.display='none'">Đóng</button>
@@ -1144,6 +1214,16 @@
                 <th class="num" style="width:125px;">Đã thu (NH/TM)</th>
                 <th class="num" style="width:130px;">Dư nợ lũy kế</th>
                 <th style="min-width:160px;">Ghi chú</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th><input type="text" id="cf-ld-sale-date" placeholder="Ngày..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-kind" placeholder="HĐ / NH..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-ref" placeholder="Số HĐ / FT..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-detail" placeholder="Tên, mặt hàng, nội dung..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-debit" placeholder=">1tr hoặc số..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-credit" placeholder=">1tr hoặc số..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-bal" placeholder=">0 hoặc số..." oninput="renderLedgerDetailRows('sale')" /></th>
+                <th><input type="text" id="cf-ld-sale-note" placeholder="Chưa khớp / Ghi chú..." oninput="renderLedgerDetailRows('sale')" /></th>
               </tr>
             </thead>
             <tbody id="tbody-ledger-detail"></tbody>
@@ -1187,28 +1267,43 @@
             <span class="muted">→</span>
             <input type="date" id="sup-date-to" onchange="loadSupplierLedger()" title="Đến ngày" />
             <button class="btn btn-sm" title="Xóa khoảng ngày" onclick="clearLedgerDates('purchase')">✕</button>
-            <input type="text" id="search-sup-ledger" placeholder="Tìm tên nhà cung cấp, MST, Alias..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" style="width:220px;" />
+            <input type="text" id="search-sup-ledger" placeholder="Tìm tên nhà cung cấp, MST, Alias..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" style="width:210px;" />
+            <button class="btn btn-sm" onclick="clearSupplierLedgerFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
           </div>
           <div class="toolbar-right">
             <span class="muted" id="sup-ledger-summary"></span>
           </div>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:72vh;">
           <table>
             <thead>
               <tr>
                 <th class="stt">STT</th>
-                <th>Nhà cung cấp (HĐ Đầu vào) <button type="button" class="xl-flt-btn" id="xlb-supledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều NCC)" onclick="openExcelFilter(event, 'supledger', 'canonical_name')">▾</button></th>
-                <th>MST <button type="button" class="xl-flt-btn" id="xlb-supledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'supledger', 'tax_code')">▾</button></th>
+                <th class="th-sort" onclick="toggleSupLedgerSort('canonical_name', this)">Nhà cung cấp (HĐ Đầu vào) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-supledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều NCC)" onclick="openExcelFilter(event, 'supledger', 'canonical_name')">▾</button></th>
+                <th class="th-sort" onclick="toggleSupLedgerSort('tax_code', this)">MST <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-supledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'supledger', 'tax_code')">▾</button></th>
                 <th>Tên NH / TK đã gắn</th>
-                <th class="num">Số HĐ Đầu vào</th>
-                <th class="num">Số lần chi NH</th>
-                <th class="num">Dư đầu kỳ</th>
-                <th class="num">Tổng HĐ đầu vào</th>
-                <th class="num">Đã chi (+khác)</th>
-                <th class="num">Làm tròn</th>
-                <th class="num">Dư cuối kỳ (Phải trả NCC)</th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('invoice_count', this)">Số HĐ Đầu vào <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('bank_tx_count', this)">Số lần chi NH <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('opening_balance', this)">Dư đầu kỳ <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('total_invoiced', this)">Tổng HĐ đầu vào <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('total_paid', this)">Đã chi (+khác) <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('rounding_diff', this)">Làm tròn <span class="sort-arrow">⇅</span></th>
+                <th class="num th-sort" onclick="toggleSupLedgerSort('balance', this)">Dư cuối kỳ (Phải trả NCC) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-supledger-status_badge" title="Lọc theo trạng thái phải trả" onclick="openExcelFilter(event, 'supledger', 'status_badge')">▾</button></th>
                 <th>Chi tiết</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th><input type="text" id="cf-sled-name" placeholder="Tên NCC / Công ty..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-tax" placeholder="MST..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-alias" placeholder="Tên NH / Số TK..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-invcnt" placeholder=">0..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-bankcnt" placeholder=">0..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-open" placeholder=">0 hoặc số..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-invamt" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-paid" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-round" placeholder="!=0..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-bal" placeholder=">0, <0, =0..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-sup-ledger"></tbody>
@@ -1221,6 +1316,7 @@
         <div class="card-title">
           <span id="sup-ledger-detail-title">Chi tiết công nợ Nhà cung cấp</span>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm" onclick="clearLedgerDetailFilters('purchase')" title="Xóa bộ lọc cột sổ chi tiết">🔄 Xóa lọc</button>
             <button class="btn btn-sm btn-primary" onclick="exportActivePartyExcel('purchase')">📥 Xuất Excel NCC này</button>
             <button class="btn btn-sm btn-success" onclick="openManualPayModal('purchase')">+ Ghi nhận chi tiền mặt / bù trừ NCC</button>
             <button class="btn btn-sm" onclick="document.getElementById('sup-ledger-detail-card').style.display='none'">Đóng</button>
@@ -1244,6 +1340,16 @@
                 <th class="num" style="width:130px;">Đã chi (NH/TM)</th>
                 <th class="num" style="width:135px;">Dư nợ NCC lũy kế</th>
                 <th style="min-width:170px;">Ghi chú</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th><input type="text" id="cf-ld-purchase-date" placeholder="Ngày..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-kind" placeholder="HĐ / Chi NH..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-ref" placeholder="Số HĐ / FT..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-detail" placeholder="Tên NCC, mặt hàng, nội dung..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-debit" placeholder=">1tr hoặc số..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-credit" placeholder=">1tr hoặc số..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-bal" placeholder=">0 hoặc số..." oninput="renderLedgerDetailRows('purchase')" /></th>
+                <th><input type="text" id="cf-ld-purchase-note" placeholder="Chưa khớp / Ghi chú..." oninput="renderLedgerDetailRows('purchase')" /></th>
               </tr>
             </thead>
             <tbody id="tbody-sup-ledger-detail"></tbody>
@@ -1321,26 +1427,38 @@
               <option value="role:supplier">🏭 Vai trò: Nhà cung cấp</option>
               <option value="role:customer">💰 Vai trò: Khách hàng</option>
             </select>
-            <input type="text" id="search-aliases" placeholder="Tìm tên Hóa đơn, tên Ngân hàng, Số TK..." oninput="resetPageAndRender('aliases', renderAliases)" style="width:300px;" />
+            <input type="text" id="search-aliases" placeholder="Tìm tên Hóa đơn, tên Ngân hàng, Số TK..." oninput="resetPageAndRender('aliases', renderAliases)" style="width:270px;" />
+            <button class="btn btn-sm" onclick="clearAliasesFilters()" title="Xóa tất cả bộ lọc cột">🔄 Xóa lọc</button>
             <span class="muted" id="aliases-summary"></span>
           </div>
           <div class="toolbar-right">
             <button class="btn btn-sm btn-danger" onclick="bulkDeleteAliases()">🗑 Xóa các dòng đã tích</button>
           </div>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:72vh;">
           <table>
             <thead>
               <tr>
                 <th style="width:36px;"><input type="checkbox" id="chk-all-aliases" onchange="toggleAllAliasRows(this.checked)" /></th>
                 <th class="stt">STT</th>
-                <th>Phân loại</th>
-                <th>Tên chuẩn (Hóa đơn)</th>
-                <th>Tên trên Ngân hàng / Cá nhân CK thực tế</th>
-                <th>Số TK đối ứng</th>
-                <th>Từ khóa</th>
-                <th>Ghi chú</th>
+                <th class="th-sort" onclick="toggleAliasSort('customer_type', this)">Phân loại <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-aliases-customer_type" title="Lọc theo phân loại" onclick="openExcelFilter(event, 'aliases', 'customer_type')">▾</button></th>
+                <th class="th-sort" onclick="toggleAliasSort('canonical_name', this)">Tên chuẩn (Hóa đơn) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-aliases-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH/NCC)" onclick="openExcelFilter(event, 'aliases', 'canonical_name')">▾</button></th>
+                <th class="th-sort" onclick="toggleAliasSort('alias_name', this)">Tên trên Ngân hàng / Cá nhân CK thực tế <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-aliases-alias_name" title="Lọc kiểu Excel (tích chọn tên NH)" onclick="openExcelFilter(event, 'aliases', 'alias_name')">▾</button></th>
+                <th class="th-sort" onclick="toggleAliasSort('bank_account', this)">Số TK đối ứng <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleAliasSort('keyword', this)">Từ khóa <span class="sort-arrow">⇅</span></th>
+                <th class="th-sort" onclick="toggleAliasSort('note', this)">Ghi chú <span class="sort-arrow">⇅</span></th>
                 <th style="white-space:nowrap;">Thao tác</th>
+              </tr>
+              <tr class="col-filter-row">
+                <th></th>
+                <th></th>
+                <th><input type="text" id="cf-al-type" placeholder="Công ty / Cá nhân / NCC..." oninput="resetPageAndRender('aliases', renderAliases)" /></th>
+                <th><input type="text" id="cf-al-canon" placeholder="Tên chuẩn / MST..." oninput="resetPageAndRender('aliases', renderAliases)" /></th>
+                <th><input type="text" id="cf-al-alias" placeholder="Tên trên NH..." oninput="resetPageAndRender('aliases', renderAliases)" /></th>
+                <th><input type="text" id="cf-al-acc" placeholder="Số TK..." oninput="resetPageAndRender('aliases', renderAliases)" /></th>
+                <th><input type="text" id="cf-al-kw" placeholder="Từ khóa..." oninput="resetPageAndRender('aliases', renderAliases)" /></th>
+                <th><input type="text" id="cf-al-note" placeholder="Ghi chú..." oninput="resetPageAndRender('aliases', renderAliases)" /></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="tbody-aliases"></tbody>
@@ -2523,6 +2641,14 @@
       await refreshAll();
     }
 
+    function clearImportHistoryFilters() {
+      ["cf-hist-status", "cf-hist-year", "cf-hist-time", "cf-hist-file", "cf-hist-range", "cf-hist-inv", "cf-hist-bank", "cf-hist-match"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      renderImportHistory();
+    }
+
     function renderImportHistory() {
       const batches = state.importBatches || [];
       const draftCnt = batches.filter(b => (b.ledger_status || "posted") === "draft").length;
@@ -2538,7 +2664,33 @@
         return;
       }
 
-      tbodyHist.innerHTML = batches.map(b => {
+      const cfSt = (document.getElementById("cf-hist-status")?.value || "").trim();
+      const cfYr = (document.getElementById("cf-hist-year")?.value || "").trim();
+      const cfTm = (document.getElementById("cf-hist-time")?.value || "").trim();
+      const cfFl = (document.getElementById("cf-hist-file")?.value || "").trim();
+      const cfRg = (document.getElementById("cf-hist-range")?.value || "").trim();
+      const cfIv = (document.getElementById("cf-hist-inv")?.value || "").trim();
+      const cfBk = (document.getElementById("cf-hist-bank")?.value || "").trim();
+      const cfMt = (document.getElementById("cf-hist-match")?.value || "").trim();
+
+      const filteredBatches = batches.filter(b => {
+        const isDraft = (b.ledger_status || "posted") === "draft";
+        const stTxt = isDraft ? "Nháp Chưa chốt draft" : "Đã chốt Công nợ posted";
+        if (cfSt && !matchVN(stTxt, cfSt)) return false;
+        if (cfYr && !matchVN(String(b.data_year || ""), cfYr)) return false;
+        if (cfTm && !matchVN(`${fmtDateVN(b.created_at)} ${b.created_at || ""}`, cfTm)) return false;
+        if (cfFl && !matchVN(b.filename || "", cfFl)) return false;
+        if (cfRg && !matchVN(`${fmtDateVN(b.date_range_info || "")} ${b.date_range_info || ""}`, cfRg)) return false;
+        if (cfIv && !matchNumExpr(b.current_invoices || 0, cfIv)) return false;
+        if (cfBk && !matchNumExpr(b.current_bank || 0, cfBk)) return false;
+        if (cfMt && !matchNumExpr(b.matched_count || 0, cfMt)) return false;
+        return true;
+      });
+
+      if (!filteredBatches.length) {
+        tbodyHist.innerHTML = `<tr><td colspan="10" class="muted" style="text-align:center;padding:14px;">Không có đợt nạp nào khớp bộ lọc cột.</td></tr>`;
+      } else {
+        tbodyHist.innerHTML = filteredBatches.map(b => {
         const isDraft = (b.ledger_status || "posted") === "draft";
         const stBadge = isDraft
           ? `<span class="badge badge-warn">📝 Nháp (Chưa chốt)</span>`
@@ -2564,7 +2716,8 @@
             </div>
           </td>
         </tr>`;
-      }).join("");
+        }).join("");
+      }
 
       tbodyModal.innerHTML = batches.map(b => `
         <tr>
@@ -2919,23 +3072,39 @@
         `;
       }
 
+      const usageLabelMap = {
+        used: "Đã dùng Đã khớp",
+        unused: "Chưa dùng Chưa khớp",
+        partial: "Khớp 1 phần",
+        adjusted: "HĐ Điều chỉnh",
+        replaced: "Đã bị thay thế Loại",
+        cancelled: "Đã hủy Loại",
+      };
+      const cfDate = (document.getElementById("cf-inv-date")?.value || "").trim().toLowerCase();
+      const cfNo = (document.getElementById("cf-inv-no")?.value || "").trim();
+      const cfKind = (document.getElementById("cf-inv-kind")?.value || "").trim();
+      const cfParty = (document.getElementById("cf-inv-party")?.value || "").trim();
+      const cfPreTax = (document.getElementById("cf-inv-pretax")?.value || "").trim();
+      const cfTot = (document.getElementById("cf-inv-total")?.value || "").trim();
+      const cfRem = (document.getElementById("cf-inv-rem")?.value || "").trim();
+      const cfSt = (document.getElementById("cf-inv-status")?.value || "").trim();
+      const cfTx = (document.getElementById("cf-inv-tx")?.value || "").trim();
+
       const filtered = byDir.filter(inv => {
         if (uF !== "all" && inv.usage_status !== uF) return false;
         if (pkF !== "all" && inv.party_kind !== pkF) return false;
         if (dFrom && inv.invoice_date < dFrom) return false;
         if (dTo && inv.invoice_date > dTo) return false;
-        const cfDate = (document.getElementById("cf-inv-date")?.value || "").trim().toLowerCase();
-        const cfNo = (document.getElementById("cf-inv-no")?.value || "").trim();
-        const cfParty = (document.getElementById("cf-inv-party")?.value || "").trim();
-        const cfTot = (document.getElementById("cf-inv-total")?.value || "").trim();
-        const cfRem = (document.getElementById("cf-inv-rem")?.value || "").trim();
-        const cfTx = (document.getElementById("cf-inv-tx")?.value || "").trim();
         if (cfDate && !fmtDateVN(inv.invoice_date).toLowerCase().includes(cfDate) && !String(inv.invoice_date || "").includes(cfDate)) return false;
         if (cfNo && !matchVN(`${inv.series}-${inv.invoice_no}`, cfNo)) return false;
+        if (cfKind && !matchVN(inv.party_kind || "", cfKind)) return false;
         if (cfParty && !matchVN(`${inv.party_name} ${inv.party_tax} ${inv.canonical_name || ""} ${inv.items_summary || ""}`, cfParty)) return false;
+        if (cfPreTax && !matchNumExpr(inv.amount_before_tax || 0, cfPreTax)) return false;
         if (cfTot && !matchNumExpr(inv.total_amount || 0, cfTot)) return false;
         if (cfRem && !matchNumExpr(inv.remaining_amount || 0, cfRem)) return false;
+        if (cfSt && !matchVN(`${usageLabelMap[inv.usage_status] || ""} ${inv.status || ""}`, cfSt)) return false;
         if (cfTx && !matchVN(`${inv.matched_tx_nos || ""} ${inv.matched_bank_senders || ""}`, cfTx)) return false;
+        if (!_passXlFilters("allinv", inv)) return false;
         if (!qRaw) return true;
         return matchVN(`${inv.series}-${inv.invoice_no} ${fmtDateVN(inv.invoice_date)} ${inv.party_name} ${inv.party_tax} ${inv.buyer_name} ${inv.seller_name} ${inv.canonical_name || ""} ${inv.matched_tx_nos || ""} ${inv.items_summary || ""} ${inv.total_amount}`, qRaw);
       });
@@ -2944,7 +3113,7 @@
         const dir = _invSort.dir;
         filtered.sort((a, b) => {
           const k = _invSort.key;
-          if (k === "total_amount" || k === "remaining_amount") return ((a[k] || 0) - (b[k] || 0)) * dir;
+          if (k === "total_amount" || k === "remaining_amount" || k === "amount_before_tax") return ((a[k] || 0) - (b[k] || 0)) * dir;
           if (k === "invoice_no") return ((Number(a.invoice_no) || 0) - (Number(b.invoice_no) || 0)) * dir;
           return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
         });
@@ -3042,15 +3211,62 @@
       setBankMode(dir === "purchase" ? "purchase" : "sale");
     }
 
+    function clearUnmatchedInvFilters() {
+      const dEl = document.getElementById("filter-unmatched-inv-dir");
+      if (dEl) dEl.value = "all";
+      ["search-unmatched-inv", "cf-unminv-date", "cf-unminv-no", "cf-unminv-party", "cf-unminv-tax", "cf-unminv-total", "cf-unminv-rem"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _xlFilters.unminv = {};
+      document.querySelectorAll("[id^='xlb-unminv-']").forEach(b => b.classList.remove("active"));
+      _unmInvSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-unmatched-inv")?.closest("table"), _unmInvSort, null);
+      resetPageAndRender("inv", renderUnmatchedInvoices);
+    }
+
     function renderUnmatchedInvoices() {
       const dirFilter = document.getElementById("filter-unmatched-inv-dir")?.value || "all";
       const qRaw = (document.getElementById("search-unmatched-inv")?.value || "").trim();
+      const cfDate = (document.getElementById("cf-unminv-date")?.value || "").trim().toLowerCase();
+      const cfNo = (document.getElementById("cf-unminv-no")?.value || "").trim();
+      const cfParty = (document.getElementById("cf-unminv-party")?.value || "").trim();
+      const cfTax = (document.getElementById("cf-unminv-tax")?.value || "").trim();
+      const cfTot = (document.getElementById("cf-unminv-total")?.value || "").trim();
+      const cfRem = (document.getElementById("cf-unminv-rem")?.value || "").trim();
+
       const filtered = state.unmatchedInvoices.filter(inv => {
         const idir = inv.direction || "sale";
+        const pname = idir === "purchase" ? inv.seller_name : inv.buyer_name;
+        const ptax = idir === "purchase" ? inv.seller_tax_code : inv.buyer_tax_code;
+        const rem = (inv.total_amount || 0) - (inv.settled_amount || 0);
         if (dirFilter !== "all" && idir !== dirFilter) return false;
+        if (cfDate && !fmtDateVN(inv.invoice_date).toLowerCase().includes(cfDate) && !String(inv.invoice_date || "").includes(cfDate)) return false;
+        if (cfNo && !matchVN(`${inv.series}-${inv.invoice_no}`, cfNo)) return false;
+        if (cfParty && !matchVN(pname || "(Khách lẻ trống tên)", cfParty)) return false;
+        if (cfTax && !matchVN(ptax || "", cfTax)) return false;
+        if (cfTot && !matchNumExpr(inv.total_amount || 0, cfTot)) return false;
+        if (cfRem && !matchNumExpr(rem, cfRem)) return false;
+        if (!_passXlFilters("unminv", inv)) return false;
         if (!qRaw) return true;
         return matchVN(`${inv.series}-${inv.invoice_no} ${inv.invoice_date} ${fmtDateVN(inv.invoice_date)} ${inv.buyer_name} ${inv.seller_name} ${inv.buyer_tax_code} ${inv.seller_tax_code} ${inv.total_amount}`, qRaw);
       });
+
+      if (_unmInvSort.key) {
+        const dir = _unmInvSort.dir;
+        filtered.sort((a, b) => {
+          const k = _unmInvSort.key;
+          if (k === "total_amount") return ((a.total_amount || 0) - (b.total_amount || 0)) * dir;
+          if (k === "remaining_amount") return (((a.total_amount || 0) - (a.settled_amount || 0)) - ((b.total_amount || 0) - (b.settled_amount || 0))) * dir;
+          if (k === "invoice_no") return ((Number(a.invoice_no) || 0) - (Number(b.invoice_no) || 0)) * dir;
+          if (k === "party_name") {
+            const pa = (a.direction === "purchase" ? a.seller_name : a.buyer_name) || "";
+            const pb = (b.direction === "purchase" ? b.seller_name : b.buyer_name) || "";
+            return String(pa).localeCompare(String(pb), "vi") * dir;
+          }
+          return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
+        });
+      }
       document.getElementById("unmatched-inv-count").textContent = filtered.length;
       const tbody = document.getElementById("tbody-unmatched-inv");
       const { slice, start } = paginateList("inv", filtered, "pg-inv", renderUnmatchedInvoices);
@@ -3107,6 +3323,8 @@
         document.getElementById("btn-bulk-ignore-bank").textContent = "🚫 Bỏ qua các dòng đã tích";
       }
       const yAnd = state.activeYear ? `&year=${encodeURIComponent(state.activeYear)}` : "";
+      _xlFilters.unmbank = {};
+      document.querySelectorAll("[id^='xlb-unmbank-']").forEach(b => b.classList.remove("active"));
       state.unmatchedBank = await api(`/api/bank/unmatched?mode=${state.bankMode}${yAnd}`);
       state.pages.bank = 1;
       renderUnmatchedBank();
@@ -3114,6 +3332,12 @@
 
     let _invSort = { key: "", dir: -1 };
     let _bankSort = { key: "", dir: -1 };
+    let _unmInvSort = { key: "", dir: -1 };
+    let _unmBankSort = { key: "", dir: -1 };
+    let _matchSort = { key: "", dir: -1 };
+    let _ledgerSort = { key: "", dir: -1 };
+    let _supLedgerSort = { key: "", dir: -1 };
+    let _aliasSort = { key: "", dir: -1 };
 
     function _parseNumShort(s) {
       let t = String(s || "").trim().toLowerCase().replace(/,/g, "").replace(/\./g, "").replace(/\s+/g, "");
@@ -3128,10 +3352,12 @@
       const expr = String(rawExpr || "").trim();
       if (!expr) return true;
       const v = Number(val || 0);
+      if (expr.startsWith("!=")) { const n = _parseNumShort(expr.slice(2)); return n === null ? true : v !== n; }
       if (expr.startsWith(">=")) { const n = _parseNumShort(expr.slice(2)); return n === null ? true : v >= n; }
       if (expr.startsWith("<=")) { const n = _parseNumShort(expr.slice(2)); return n === null ? true : v <= n; }
       if (expr.startsWith(">")) { const n = _parseNumShort(expr.slice(1)); return n === null ? true : v > n; }
       if (expr.startsWith("<")) { const n = _parseNumShort(expr.slice(1)); return n === null ? true : v < n; }
+      if (expr.startsWith("=")) { const n = _parseNumShort(expr.slice(1)); return n === null ? true : v === n; }
       if (expr.includes("-") && !expr.startsWith("-")) {
         const [a, b] = expr.split("-");
         const na = _parseNumShort(a), nb = _parseNumShort(b);
@@ -3169,10 +3395,55 @@
       resetPageAndRender("allbank", renderAllBank);
     }
 
+    function toggleUnmInvSort(key, thEl) {
+      if (_unmInvSort.key === key) _unmInvSort.dir = -_unmInvSort.dir;
+      else _unmInvSort = { key, dir: key === "party_name" ? 1 : -1 };
+      _updateSortArrows(thEl?.closest("table"), _unmInvSort, thEl);
+      resetPageAndRender("inv", renderUnmatchedInvoices);
+    }
+
+    function toggleUnmBankSort(key, thEl) {
+      if (_unmBankSort.key === key) _unmBankSort.dir = -_unmBankSort.dir;
+      else _unmBankSort = { key, dir: (key === "sender" || key === "canonical_name") ? 1 : -1 };
+      _updateSortArrows(thEl?.closest("table"), _unmBankSort, thEl);
+      resetPageAndRender("bank", renderUnmatchedBank);
+    }
+
+    function toggleMatchSort(key, thEl) {
+      if (_matchSort.key === key) _matchSort.dir = -_matchSort.dir;
+      else _matchSort = { key, dir: ["sender", "party_name", "canonical_name"].includes(key) ? 1 : -1 };
+      _updateSortArrows(thEl?.closest("table"), _matchSort, thEl);
+      resetPageAndRender("matches", renderMatches);
+    }
+
+    function toggleLedgerSort(key, thEl) {
+      if (_ledgerSort.key === key) _ledgerSort.dir = -_ledgerSort.dir;
+      else _ledgerSort = { key, dir: (key === "canonical_name" || key === "tax_code") ? 1 : -1 };
+      _updateSortArrows(thEl?.closest("table"), _ledgerSort, thEl);
+      resetPageAndRender("ledger", renderCustomerLedger);
+    }
+
+    function toggleSupLedgerSort(key, thEl) {
+      if (_supLedgerSort.key === key) _supLedgerSort.dir = -_supLedgerSort.dir;
+      else _supLedgerSort = { key, dir: (key === "canonical_name" || key === "tax_code") ? 1 : -1 };
+      _updateSortArrows(thEl?.closest("table"), _supLedgerSort, thEl);
+      resetPageAndRender("supledger", renderSupplierLedger);
+    }
+
+    function toggleAliasSort(key, thEl) {
+      if (_aliasSort.key === key) _aliasSort.dir = -_aliasSort.dir;
+      else _aliasSort = { key, dir: 1 };
+      _updateSortArrows(thEl?.closest("table"), _aliasSort, thEl);
+      resetPageAndRender("aliases", renderAliases);
+    }
+
     function clearInvoiceFilters() {
       ["filter-inv-lstatus", "filter-inv-usage", "filter-inv-party-kind"].forEach(id => { const el = document.getElementById(id); if (el) el.value = "all"; });
-      ["inv-date-from", "inv-date-to", "search-all-invoices", "cf-inv-date", "cf-inv-no", "cf-inv-party", "cf-inv-total", "cf-inv-rem", "cf-inv-tx"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
+      ["inv-date-from", "inv-date-to", "search-all-invoices", "cf-inv-date", "cf-inv-no", "cf-inv-kind", "cf-inv-party", "cf-inv-pretax", "cf-inv-total", "cf-inv-rem", "cf-inv-status", "cf-inv-tx"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
+      _xlFilters.allinv = {};
+      document.querySelectorAll("[id^='xlb-allinv-']").forEach(b => b.classList.remove("active"));
       _invSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-all-invoices")?.closest("table"), _invSort, null);
       resetPageAndRender("allinv", renderAllInvoices);
     }
 
@@ -3207,34 +3478,85 @@
       }
     }
 
-    const _xlFilters = { allbank: {}, ledger: {}, supledger: {} };
+    const _xlFilters = { allinv: {}, allbank: {}, unmbank: {}, unminv: {}, matches: {}, ledger: {}, supledger: {}, aliases: {} };
     let _xlCtx = { tbl: "", col: "", allVals: [], counts: {}, draft: new Set() };
 
     function _xlValOf(tbl, col, row) {
-      if (tbl === "allbank") {
+      if (tbl === "allinv") {
+        if (col === "direction") return (row.direction || "sale") === "purchase" ? "Đầu vào NCC" : "Bán ra";
+        if (col === "party_kind") return String(row.party_kind || "(Trống)").trim() || "(Trống)";
+        if (col === "party_name") return String(row.party_name || row.canonical_name || "(Khách lẻ trống tên)").trim() || "(Khách lẻ trống tên)";
+        if (col === "usage_status") {
+          const uMap = { used: "Đã dùng (Đã khớp)", unused: "Chưa dùng (Chưa khớp)", partial: "Khớp 1 phần", adjusted: "HĐ Điều chỉnh", replaced: "Đã bị thay thế", cancelled: "Đã hủy" };
+          return uMap[row.usage_status] || row.status || "(Trống)";
+        }
+      }
+      if (tbl === "unminv") {
+        if (col === "direction") return (row.direction || "sale") === "purchase" ? "Đầu vào NCC" : "Bán ra";
+        if (col === "party_name") return String(((row.direction || "sale") === "purchase" ? row.seller_name : row.buyer_name) || "(Khách lẻ trống tên)").trim() || "(Khách lẻ trống tên)";
+        if (col === "party_tax") return String(((row.direction || "sale") === "purchase" ? row.seller_tax_code : row.buyer_tax_code) || "(Trống)").trim() || "(Trống)";
+      }
+      if (tbl === "allbank" || tbl === "unmbank") {
         if (col === "sender") return String(row.extracted_sender || row.raw_counterparty || "(Trống)").trim() || "(Trống)";
         if (col === "bank") return String(row.counterparty_bank || "(Trống)").trim() || "(Trống)";
         if (col === "canonical_name") return String(row.canonical_name || "(Chưa gán)").trim() || "(Chưa gán)";
         if (col === "tx_category") {
-          const map = { sale_inflow: "Tiền vào (Thu KH)", debit_expense: "Tiền chi (NCC)", ignored: "Tự nộp / Bỏ qua", debit_ignored: "Chi khác / Bỏ qua" };
+          const map = { sale_inflow: "Tiền vào (Thu KH)", cash_deposit: "Nộp tiền mặt (NT)", debit_expense: "Tiền chi (NCC)", ignored: "Tự nộp / Bỏ qua", debit_ignored: "Chi khác / Không cần HĐ" };
           return map[row.tx_category] || row.tx_category || "(Trống)";
         }
+      }
+      if (tbl === "matches") {
+        if (col === "inv_direction") return (row.inv_direction || "sale") === "purchase" ? "Đầu vào NCC" : "Bán ra";
+        if (col === "sender") return String(row.extracted_sender || row.raw_counterparty || "(Không rõ)").trim() || "(Không rõ)";
+        if (col === "party_name") return String((row.inv_direction === "purchase" ? row.seller_name : row.buyer_name) || "(Khách lẻ trống tên)").trim() || "(Khách lẻ trống tên)";
+        if (col === "canonical_name") return String(row.canonical_name || "(Chưa gán)").trim() || "(Chưa gán)";
+        if (col === "match_method") {
+          const mMap = { explicit_col: "Cột Hóa Đơn", exact_invoice_ref: "Số HĐ CK", alias_amount: "Alias & tiền", name_amount: "Tên & tiền", unique_amount: "Khác tên", sequence_amount: "Thứ tự & tiền", supplier_multi_sum: "Tự cộng nhiều HĐ NCC", supplier_multi_tx: "Tự cộng nhiều lần chi", manual: "Thủ công" };
+          return mMap[row.match_method] || row.match_method || "(Trống)";
+        }
+      }
+      if ((tbl === "ledger" || tbl === "supledger") && col === "status_badge") {
+        if (row.balance > 0) return tbl === "supledger" ? "Còn phải trả NCC" : "Còn nợ";
+        if (row.balance < 0) return tbl === "supledger" ? "Trả dư / Cọc NCC" : "Trả dư / Ứng trước";
+        return "Đã tất toán";
+      }
+      if (tbl === "aliases") {
+        if (col === "customer_type") return String(row.customer_type || "HKD / Công ty").trim() || "HKD / Công ty";
+        if (col === "canonical_name") return String(row.canonical_name || "(Trống)").trim() || "(Trống)";
+        if (col === "alias_name") return String(row.alias_name || "(Giống tên HĐ)").trim() || "(Giống tên HĐ)";
       }
       if (col === "tax_code") return String(row.tax_code || "(Trống)").trim() || "(Trống)";
       return String(row[col] || "(Trống)").trim() || "(Trống)";
     }
 
     function _xlRowsFor(tbl) {
+      if (tbl === "allinv") {
+        const dirF = state.invoiceDirFilter || "sale";
+        const lsF = document.getElementById("filter-inv-lstatus")?.value || "all";
+        return (state.invoices || []).filter(inv =>
+          (dirF === "all" || (inv.direction || "sale") === dirF) &&
+          (lsF === "all" || (inv.ledger_status || "posted") === lsF)
+        );
+      }
       if (tbl === "allbank") return state.allBank || [];
+      if (tbl === "unmbank") return state.unmatchedBank || [];
+      if (tbl === "unminv") return state.unmatchedInvoices || [];
+      if (tbl === "matches") return state.matches || [];
       if (tbl === "ledger") return state.customerLedger || [];
       if (tbl === "supledger") return state.supplierLedger || [];
+      if (tbl === "aliases") return state.aliases || [];
       return [];
     }
 
     function _xlRerender(tbl) {
-      if (tbl === "allbank") resetPageAndRender("allbank", renderAllBank);
+      if (tbl === "allinv") resetPageAndRender("allinv", renderAllInvoices);
+      else if (tbl === "allbank") resetPageAndRender("allbank", renderAllBank);
+      else if (tbl === "unmbank") resetPageAndRender("bank", renderUnmatchedBank);
+      else if (tbl === "unminv") resetPageAndRender("inv", renderUnmatchedInvoices);
+      else if (tbl === "matches") resetPageAndRender("matches", renderMatches);
       else if (tbl === "ledger") resetPageAndRender("ledger", renderCustomerLedger);
       else if (tbl === "supledger") resetPageAndRender("supledger", renderSupplierLedger);
+      else if (tbl === "aliases") resetPageAndRender("aliases", renderAliases);
     }
 
     function _passXlFilters(tbl, row) {
@@ -3334,12 +3656,22 @@
 
     function sortFromExcelFilter(dir) {
       const { tbl, col } = _xlCtx;
-      if (tbl === "allbank") {
+      if (tbl === "allinv") {
+        _invSort = { key: col, dir };
+      } else if (tbl === "allbank") {
         _bankSort = { key: col === "bank" ? "counterparty_bank" : col, dir };
+      } else if (tbl === "unmbank") {
+        _unmBankSort = { key: col === "bank" ? "counterparty_bank" : col, dir };
+      } else if (tbl === "unminv") {
+        _unmInvSort = { key: col, dir };
+      } else if (tbl === "matches") {
+        _matchSort = { key: col, dir };
       } else if (tbl === "ledger") {
-        state.customerLedger.sort((a, b) => String(a[col] || "").localeCompare(String(b[col] || ""), "vi") * dir);
+        _ledgerSort = { key: col === "status_badge" ? "balance" : col, dir };
       } else if (tbl === "supledger") {
-        state.supplierLedger.sort((a, b) => String(a[col] || "").localeCompare(String(b[col] || ""), "vi") * dir);
+        _supLedgerSort = { key: col === "status_badge" ? "balance" : col, dir };
+      } else if (tbl === "aliases") {
+        _aliasSort = { key: col, dir };
       }
       closeExcelFilter();
       _xlRerender(tbl);
@@ -3357,6 +3689,7 @@
       _xlFilters.allbank = {};
       document.querySelectorAll("[id^='xlb-allbank-']").forEach(b => b.classList.remove("active"));
       _bankSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-allbank")?.closest("table"), _bankSort, null);
       resetPageAndRender("allbank", renderAllBank);
     }
 
@@ -3484,6 +3817,22 @@
       }).join("");
     }
 
+    function clearUnmatchedBankFilters() {
+      const lsEl = document.getElementById("filter-bank-lstatus");
+      if (lsEl) lsEl.value = "all";
+      const catEl = document.getElementById("filter-bank-cat");
+      if (catEl) catEl.value = state.bankMode === "purchase" ? "debit_expense" : "sale_inflow";
+      ["bank-date-from", "bank-date-to", "search-bank", "cf-ub-date", "cf-ub-txno", "cf-ub-amt", "cf-ub-sender", "cf-ub-acc", "cf-ub-party", "cf-ub-details", "cf-ub-cat"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _xlFilters.unmbank = {};
+      document.querySelectorAll("[id^='xlb-unmbank-']").forEach(b => b.classList.remove("active"));
+      _unmBankSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-unmatched-bank")?.closest("table"), _unmBankSort, null);
+      resetPageAndRender("bank", renderUnmatchedBank);
+    }
+
     function renderUnmatchedBank() {
       const isPur = state.bankMode === "purchase";
       const lsF = document.getElementById("filter-bank-lstatus")?.value || "all";
@@ -3491,15 +3840,52 @@
       const dFrom = document.getElementById("bank-date-from").value;
       const dTo = document.getElementById("bank-date-to").value;
       const qRaw = document.getElementById("search-bank").value.trim();
+
+      const cfDate = (document.getElementById("cf-ub-date")?.value || "").trim().toLowerCase();
+      const cfTxNo = (document.getElementById("cf-ub-txno")?.value || "").trim();
+      const cfAmt = (document.getElementById("cf-ub-amt")?.value || "").trim();
+      const cfSender = (document.getElementById("cf-ub-sender")?.value || "").trim();
+      const cfAcc = (document.getElementById("cf-ub-acc")?.value || "").trim();
+      const cfParty = (document.getElementById("cf-ub-party")?.value || "").trim();
+      const cfDetails = (document.getElementById("cf-ub-details")?.value || "").trim();
+      const cfCat = (document.getElementById("cf-ub-cat")?.value || "").trim();
+
+      const catTextMap = {
+        sale_inflow: "Chưa xuất HĐ Tiền vào",
+        cash_deposit: "Nộp tiền mặt NT",
+        ignored: "Đã bỏ qua Tự nộp",
+        debit_expense: "Chi NH chưa có HĐ NCC",
+        debit_ignored: "Chi khác Không cần HĐ",
+      };
+
       const filtered = state.unmatchedBank.filter(b => {
         if (lsF !== "all" && (b.ledger_status || "posted") !== lsF) return false;
         if (cat !== "all" && b.tx_category !== cat) return false;
         if (dFrom && b.tx_date < dFrom) return false;
         if (dTo && b.tx_date > dTo) return false;
+        const amt = isPur ? (b.debit_amount || 0) : (b.credit_amount || 0);
+        if (cfDate && !fmtDateVN(b.tx_datetime).toLowerCase().includes(cfDate) && !String(b.tx_date || "").includes(cfDate)) return false;
+        if (cfTxNo && !matchVN(b.tx_no || "", cfTxNo)) return false;
+        if (cfAmt && !matchNumExpr(amt, cfAmt)) return false;
+        if (cfSender && !matchVN(`${b.extracted_sender || ""} ${b.raw_counterparty || ""}`, cfSender)) return false;
+        if (cfAcc && !matchVN(`${b.counterparty_account || ""} ${b.counterparty_bank || ""}`, cfAcc)) return false;
+        if (cfParty && !matchVN(b.canonical_name || "Chưa gán", cfParty)) return false;
+        if (cfDetails && !matchVN(`${b.details || ""} ${b.explicit_invoice_ref || ""} ${b.note || ""}`, cfDetails)) return false;
+        if (cfCat && !matchVN(`${catTextMap[b.tx_category] || ""} ${b.tx_category || ""}`, cfCat)) return false;
+        if (!_passXlFilters("unmbank", b)) return false;
         if (!qRaw) return true;
-        const amt = isPur ? b.debit_amount : b.credit_amount;
         return matchVN(`${b.tx_no} ${fmtDateVN(b.tx_datetime)} ${b.extracted_sender} ${b.raw_counterparty} ${b.counterparty_account} ${b.details} ${b.note || ""} ${amt} ${b.canonical_name || ""}`, qRaw);
       });
+
+      if (_unmBankSort.key) {
+        const dir = _unmBankSort.dir;
+        filtered.sort((a, b) => {
+          const k = _unmBankSort.key;
+          if (k === "amount") return ((isPur ? (a.debit_amount || 0) : (a.credit_amount || 0)) - (isPur ? (b.debit_amount || 0) : (b.credit_amount || 0))) * dir;
+          if (k === "sender") return String(a.extracted_sender || a.raw_counterparty || "").localeCompare(String(b.extracted_sender || b.raw_counterparty || ""), "vi") * dir;
+          return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
+        });
+      }
       const sum = filtered.reduce((acc, x) => acc + (isPur ? (x.debit_amount || 0) : (x.credit_amount || 0)), 0);
       document.getElementById("unmatched-bank-summary").textContent = `Tổng lọc: ${filtered.length} giao dịch • ${fmtMoney(sum)}`;
 
@@ -3659,6 +4045,21 @@
       await refreshAll();
     }
 
+    function clearMatchesFilters() {
+      ["filter-match-lstatus", "filter-match-dir", "filter-match-conf"].forEach(id => { const el = document.getElementById(id); if (el) el.value = "all"; });
+      const sEl = document.getElementById("sort-matches");
+      if (sEl) sEl.value = "recent_match";
+      ["match-date-from", "match-date-to", "search-matches", "cf-mat-txdate", "cf-mat-sender", "cf-mat-bankamt", "cf-mat-invno", "cf-mat-party", "cf-mat-invamt", "cf-mat-diff", "cf-mat-canon", "cf-mat-method"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _xlFilters.matches = {};
+      document.querySelectorAll("[id^='xlb-matches-']").forEach(b => b.classList.remove("active"));
+      _matchSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-matches")?.closest("table"), _matchSort, null);
+      resetPageAndRender("matches", renderMatches);
+    }
+
     function renderMatches() {
       const lsF = document.getElementById("filter-match-lstatus")?.value || "all";
       const dirF = document.getElementById("filter-match-dir")?.value || "all";
@@ -3667,37 +4068,6 @@
       const dTo = document.getElementById("match-date-to").value;
       const qRaw = document.getElementById("search-matches").value.trim();
       const sortMode = document.getElementById("sort-matches")?.value || "recent_match";
-      const filtered = state.matches.filter(m => {
-        if (lsF !== "all" && (m.ledger_status || "posted") !== lsF) return false;
-        const mDir = m.inv_direction || "sale";
-        if (dirF !== "all" && mDir !== dirF) return false;
-        if (f === "needs_alias" && m.confidence !== "needs_alias") return false;
-        if (f === "high" && m.confidence !== "high") return false;
-        if (f === "medium" && m.confidence !== "medium") return false;
-        if (f === "manual" && m.match_method !== "manual") return false;
-        const mDate = (m.tx_datetime || "").slice(0, 10);
-        if (dFrom && mDate < dFrom) return false;
-        if (dTo && mDate > dTo) return false;
-        if (!qRaw) return true;
-        const bAmt = mDir === "purchase" ? m.debit_amount : m.credit_amount;
-        return matchVN(`${m.invoice_no} ${m.series} ${fmtDateVN(m.tx_datetime)} ${fmtDateVN(m.invoice_date)} ${m.extracted_sender} ${m.raw_counterparty} ${m.buyer_name} ${m.seller_name} ${m.canonical_name || ""} ${m.tx_no} ${bAmt} ${m.total_amount} ${m.note || ""}`, qRaw);
-      });
-      filtered.sort((a, b) => {
-        if (sortMode === "recent_match") {
-          const ca = a.created_at || "";
-          const cb = b.created_at || "";
-          if (cb !== ca) return cb.localeCompare(ca);
-          return (b.id || 0) - (a.id || 0);
-        }
-        if (sortMode === "tx_desc") return (b.tx_datetime || "").localeCompare(a.tx_datetime || "");
-        if (sortMode === "tx_asc") return (a.tx_datetime || "").localeCompare(b.tx_datetime || "");
-        const na = a.confidence === "needs_alias" ? 0 : 1;
-        const nb = b.confidence === "needs_alias" ? 0 : 1;
-        if (na !== nb) return na - nb;
-        return (a.tx_datetime || "").localeCompare(b.tx_datetime || "");
-      });
-      const sumBank = filtered.reduce((acc, x) => acc + ((x.inv_direction === "purchase" ? x.debit_amount : x.credit_amount) || 0), 0);
-      document.getElementById("matches-summary").textContent = `Tổng lọc: ${filtered.length} cặp • ${fmtMoney(sumBank)}`;
 
       const methodLabels = {
         explicit_col: "Cột Hóa Đơn",
@@ -3710,6 +4080,80 @@
         supplier_multi_tx: "Tự cộng nhiều lần chi",
         manual: "Thủ công",
       };
+
+      const cfTxDate = (document.getElementById("cf-mat-txdate")?.value || "").trim();
+      const cfSender = (document.getElementById("cf-mat-sender")?.value || "").trim();
+      const cfBankAmt = (document.getElementById("cf-mat-bankamt")?.value || "").trim();
+      const cfInvNo = (document.getElementById("cf-mat-invno")?.value || "").trim();
+      const cfParty = (document.getElementById("cf-mat-party")?.value || "").trim();
+      const cfInvAmt = (document.getElementById("cf-mat-invamt")?.value || "").trim();
+      const cfDiff = (document.getElementById("cf-mat-diff")?.value || "").trim();
+      const cfCanon = (document.getElementById("cf-mat-canon")?.value || "").trim();
+      const cfMethod = (document.getElementById("cf-mat-method")?.value || "").trim();
+
+      const filtered = state.matches.filter(m => {
+        if (lsF !== "all" && (m.ledger_status || "posted") !== lsF) return false;
+        const mDir = m.inv_direction || "sale";
+        if (dirF !== "all" && mDir !== dirF) return false;
+        if (f === "needs_alias" && m.confidence !== "needs_alias") return false;
+        if (f === "high" && m.confidence !== "high") return false;
+        if (f === "medium" && m.confidence !== "medium") return false;
+        if (f === "manual" && m.match_method !== "manual") return false;
+        const mDate = (m.tx_datetime || "").slice(0, 10);
+        if (dFrom && mDate < dFrom) return false;
+        if (dTo && mDate > dTo) return false;
+        const bAmt = mDir === "purchase" ? (m.debit_amount || 0) : (m.credit_amount || 0);
+        const pName = (mDir === "purchase" ? m.seller_name : m.buyer_name) || "(Khách lẻ trống tên)";
+        if (cfTxDate && !matchVN(`${fmtDateVN(m.tx_datetime)} ${m.tx_datetime || ""} ${m.tx_no || ""}`, cfTxDate)) return false;
+        if (cfSender && !matchVN(`${m.extracted_sender || ""} ${m.raw_counterparty || ""} ${m.counterparty_bank || ""} ${m.counterparty_account || ""}`, cfSender)) return false;
+        if (cfBankAmt && !matchNumExpr(bAmt, cfBankAmt)) return false;
+        if (cfInvNo && !matchVN(`${m.series}-${m.invoice_no} ${fmtDateVN(m.invoice_date)} ${m.invoice_date || ""}`, cfInvNo)) return false;
+        if (cfParty && !matchVN(`${pName} ${m.party_kind || ""}`, cfParty)) return false;
+        if (cfInvAmt && !matchNumExpr(m.total_amount || 0, cfInvAmt)) return false;
+        if (cfDiff && !matchNumExpr(m.diff_amount || 0, cfDiff)) return false;
+        if (cfCanon && !matchVN(`${m.canonical_name || "Chưa gán"} ${m.note || ""}`, cfCanon)) return false;
+        if (cfMethod && !matchVN(`${methodLabels[m.match_method] || ""} ${m.match_method || ""}`, cfMethod)) return false;
+        if (!_passXlFilters("matches", m)) return false;
+        if (!qRaw) return true;
+        return matchVN(`${m.invoice_no} ${m.series} ${fmtDateVN(m.tx_datetime)} ${fmtDateVN(m.invoice_date)} ${m.extracted_sender} ${m.raw_counterparty} ${m.buyer_name} ${m.seller_name} ${m.canonical_name || ""} ${m.tx_no} ${bAmt} ${m.total_amount} ${m.note || ""}`, qRaw);
+      });
+      if (_matchSort.key) {
+        const dir = _matchSort.dir;
+        filtered.sort((a, b) => {
+          const k = _matchSort.key;
+          if (k === "bank_amt") {
+            const ba = ((a.inv_direction || "sale") === "purchase" ? a.debit_amount : a.credit_amount) || 0;
+            const bb = ((b.inv_direction || "sale") === "purchase" ? b.debit_amount : b.credit_amount) || 0;
+            return (ba - bb) * dir;
+          }
+          if (k === "total_amount" || k === "diff_amount") return ((a[k] || 0) - (b[k] || 0)) * dir;
+          if (k === "invoice_no") return ((Number(a.invoice_no) || 0) - (Number(b.invoice_no) || 0)) * dir;
+          if (k === "sender") return String(a.extracted_sender || a.raw_counterparty || "").localeCompare(String(b.extracted_sender || b.raw_counterparty || ""), "vi") * dir;
+          if (k === "party_name") {
+            const pa = (a.inv_direction === "purchase" ? a.seller_name : a.buyer_name) || "";
+            const pb = (b.inv_direction === "purchase" ? b.seller_name : b.buyer_name) || "";
+            return String(pa).localeCompare(String(pb), "vi") * dir;
+          }
+          return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
+        });
+      } else {
+        filtered.sort((a, b) => {
+          if (sortMode === "recent_match") {
+            const ca = a.created_at || "";
+            const cb = b.created_at || "";
+            if (cb !== ca) return cb.localeCompare(ca);
+            return (b.id || 0) - (a.id || 0);
+          }
+          if (sortMode === "tx_desc") return (b.tx_datetime || "").localeCompare(a.tx_datetime || "");
+          if (sortMode === "tx_asc") return (a.tx_datetime || "").localeCompare(b.tx_datetime || "");
+          const na = a.confidence === "needs_alias" ? 0 : 1;
+          const nb = b.confidence === "needs_alias" ? 0 : 1;
+          if (na !== nb) return na - nb;
+          return (a.tx_datetime || "").localeCompare(b.tx_datetime || "");
+        });
+      }
+      const sumBank = filtered.reduce((acc, x) => acc + ((x.inv_direction === "purchase" ? x.debit_amount : x.credit_amount) || 0), 0);
+      document.getElementById("matches-summary").textContent = `Tổng lọc: ${filtered.length} cặp • ${fmtMoney(sumBank)}`;
       const tbody = document.getElementById("tbody-matches");
       const { slice, start } = paginateList("matches", filtered, "pg-matches", renderMatches);
       if (!slice.length) {
@@ -3792,18 +4236,64 @@
       }
     }
 
+    function clearCustomerLedgerFilters() {
+      const stEl = document.getElementById("filter-ledger-status");
+      if (stEl) stEl.value = "all";
+      ["search-ledger", "cf-led-name", "cf-led-tax", "cf-led-alias", "cf-led-invcnt", "cf-led-bankcnt", "cf-led-open", "cf-led-invamt", "cf-led-paid", "cf-led-round", "cf-led-bal"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _xlFilters.ledger = {};
+      document.querySelectorAll("[id^='xlb-ledger-']").forEach(b => b.classList.remove("active"));
+      _ledgerSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-ledger")?.closest("table"), _ledgerSort, null);
+      resetPageAndRender("ledger", renderCustomerLedger);
+    }
+
     function renderCustomerLedger() {
       const st = document.getElementById("filter-ledger-status").value;
       const qRaw = document.getElementById("search-ledger").value.trim();
+      const cfName = (document.getElementById("cf-led-name")?.value || "").trim();
+      const cfTax = (document.getElementById("cf-led-tax")?.value || "").trim();
+      const cfAlias = (document.getElementById("cf-led-alias")?.value || "").trim();
+      const cfInvCnt = (document.getElementById("cf-led-invcnt")?.value || "").trim();
+      const cfBankCnt = (document.getElementById("cf-led-bankcnt")?.value || "").trim();
+      const cfOpen = (document.getElementById("cf-led-open")?.value || "").trim();
+      const cfInvAmt = (document.getElementById("cf-led-invamt")?.value || "").trim();
+      const cfPaid = (document.getElementById("cf-led-paid")?.value || "").trim();
+      const cfRound = (document.getElementById("cf-led-round")?.value || "").trim();
+      const cfBal = (document.getElementById("cf-led-bal")?.value || "").trim();
+
       const filtered = state.customerLedger.filter(c => {
         if (st === "debt" && c.balance <= 0) return false;
         if (st === "overpaid" && c.balance >= 0) return false;
         if (st === "settled" && c.balance !== 0) return false;
+        const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
+        const paidTotal = (c.total_bank_received || 0) + (c.total_manual_paid || 0);
+        if (cfName && !matchVN(`${c.canonical_name} ${c.party_kind || ""} ${c.note || ""}`, cfName)) return false;
+        if (cfTax && !matchVN(c.tax_code || "", cfTax)) return false;
+        if (cfAlias && !matchVN(aliasText || "Giống tên HĐ", cfAlias)) return false;
+        if (cfInvCnt && !matchNumExpr(c.invoice_count || 0, cfInvCnt)) return false;
+        if (cfBankCnt && !matchNumExpr(c.bank_tx_count || 0, cfBankCnt)) return false;
+        if (cfOpen && !matchNumExpr(c.opening_balance || 0, cfOpen)) return false;
+        if (cfInvAmt && !matchNumExpr(c.total_invoiced || 0, cfInvAmt)) return false;
+        if (cfPaid && !matchNumExpr(paidTotal, cfPaid)) return false;
+        if (cfRound && !matchNumExpr(c.rounding_diff || 0, cfRound)) return false;
+        if (cfBal && !matchNumExpr(c.balance || 0, cfBal)) return false;
         if (!_passXlFilters("ledger", c)) return false;
         if (!qRaw) return true;
-        const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
         return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
       });
+
+      if (_ledgerSort.key) {
+        const dir = _ledgerSort.dir;
+        filtered.sort((a, b) => {
+          const k = _ledgerSort.key;
+          if (k === "total_paid") return (((a.total_bank_received || 0) + (a.total_manual_paid || 0)) - ((b.total_bank_received || 0) + (b.total_manual_paid || 0))) * dir;
+          if (["invoice_count", "bank_tx_count", "opening_balance", "total_invoiced", "rounding_diff", "balance"].includes(k)) return ((a[k] || 0) - (b[k] || 0)) * dir;
+          return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
+        });
+      }
       const sumOpen = filtered.reduce((acc, x) => acc + (x.opening_balance || 0), 0);
       const sumDebt = filtered.reduce((acc, x) => acc + Math.max(0, x.balance || 0), 0);
       const sumEl = document.getElementById("cust-ledger-summary");
@@ -3889,18 +4379,64 @@
       }
     }
 
+    function clearSupplierLedgerFilters() {
+      const stEl = document.getElementById("filter-sup-ledger-status");
+      if (stEl) stEl.value = "all";
+      ["search-sup-ledger", "cf-sled-name", "cf-sled-tax", "cf-sled-alias", "cf-sled-invcnt", "cf-sled-bankcnt", "cf-sled-open", "cf-sled-invamt", "cf-sled-paid", "cf-sled-round", "cf-sled-bal"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _xlFilters.supledger = {};
+      document.querySelectorAll("[id^='xlb-supledger-']").forEach(b => b.classList.remove("active"));
+      _supLedgerSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-sup-ledger")?.closest("table"), _supLedgerSort, null);
+      resetPageAndRender("supledger", renderSupplierLedger);
+    }
+
     function renderSupplierLedger() {
       const st = document.getElementById("filter-sup-ledger-status").value;
       const qRaw = document.getElementById("search-sup-ledger").value.trim();
+      const cfName = (document.getElementById("cf-sled-name")?.value || "").trim();
+      const cfTax = (document.getElementById("cf-sled-tax")?.value || "").trim();
+      const cfAlias = (document.getElementById("cf-sled-alias")?.value || "").trim();
+      const cfInvCnt = (document.getElementById("cf-sled-invcnt")?.value || "").trim();
+      const cfBankCnt = (document.getElementById("cf-sled-bankcnt")?.value || "").trim();
+      const cfOpen = (document.getElementById("cf-sled-open")?.value || "").trim();
+      const cfInvAmt = (document.getElementById("cf-sled-invamt")?.value || "").trim();
+      const cfPaid = (document.getElementById("cf-sled-paid")?.value || "").trim();
+      const cfRound = (document.getElementById("cf-sled-round")?.value || "").trim();
+      const cfBal = (document.getElementById("cf-sled-bal")?.value || "").trim();
+
       const filtered = state.supplierLedger.filter(c => {
         if (st === "debt" && c.balance <= 0) return false;
         if (st === "overpaid" && c.balance >= 0) return false;
         if (st === "settled" && c.balance !== 0) return false;
+        const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
+        const paidTotal = (c.total_bank_received || 0) + (c.total_manual_paid || 0);
+        if (cfName && !matchVN(`${c.canonical_name} ${c.party_kind || ""} ${c.note || ""}`, cfName)) return false;
+        if (cfTax && !matchVN(c.tax_code || "", cfTax)) return false;
+        if (cfAlias && !matchVN(aliasText || "Giống tên HĐ", cfAlias)) return false;
+        if (cfInvCnt && !matchNumExpr(c.invoice_count || 0, cfInvCnt)) return false;
+        if (cfBankCnt && !matchNumExpr(c.bank_tx_count || 0, cfBankCnt)) return false;
+        if (cfOpen && !matchNumExpr(c.opening_balance || 0, cfOpen)) return false;
+        if (cfInvAmt && !matchNumExpr(c.total_invoiced || 0, cfInvAmt)) return false;
+        if (cfPaid && !matchNumExpr(paidTotal, cfPaid)) return false;
+        if (cfRound && !matchNumExpr(c.rounding_diff || 0, cfRound)) return false;
+        if (cfBal && !matchNumExpr(c.balance || 0, cfBal)) return false;
         if (!_passXlFilters("supledger", c)) return false;
         if (!qRaw) return true;
-        const aliasText = (c.aliases || []).map(a => `${a.alias_name} ${a.bank_account} ${a.note}`).join(" ");
         return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
       });
+
+      if (_supLedgerSort.key) {
+        const dir = _supLedgerSort.dir;
+        filtered.sort((a, b) => {
+          const k = _supLedgerSort.key;
+          if (k === "total_paid") return (((a.total_bank_received || 0) + (a.total_manual_paid || 0)) - ((b.total_bank_received || 0) + (b.total_manual_paid || 0))) * dir;
+          if (["invoice_count", "bank_tx_count", "opening_balance", "total_invoiced", "rounding_diff", "balance"].includes(k)) return ((a[k] || 0) - (b[k] || 0)) * dir;
+          return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
+        });
+      }
       const sumOpen = filtered.reduce((acc, x) => acc + (x.opening_balance || 0), 0);
       const sumDebt = filtered.reduce((acc, x) => acc + Math.max(0, x.balance || 0), 0);
       const sumEl = document.getElementById("sup-ledger-summary");
@@ -4114,8 +4650,20 @@
       exportPartyExcel(cid, dir);
     }
 
+    const _ledgerDetailCache = { sale: null, purchase: null };
+
+    function clearLedgerDetailFilters(dir = "sale") {
+      const dirKey = dir === "purchase" ? "purchase" : "sale";
+      ["date", "kind", "ref", "detail", "debit", "credit", "bal", "note"].forEach(k => {
+        const el = document.getElementById(`cf-ld-${dirKey}-${k}`);
+        if (el) el.value = "";
+      });
+      renderLedgerDetailRows(dirKey);
+    }
+
     async function viewLedgerDetail(cid, dir = "sale") {
       const isPur = dir === "purchase";
+      const dirStr = isPur ? "purchase" : "sale";
       if (isPur) state.activeSupplierId = cid;
       else state.activeCustomerId = cid;
 
@@ -4126,7 +4674,9 @@
       const yrQ = state.activeYear ? `&year=${encodeURIComponent(state.activeYear)}` : "";
       const dfQ = dFrom ? `&date_from=${encodeURIComponent(dFrom)}` : "";
       const dtQ = dTo ? `&date_to=${encodeURIComponent(dTo)}` : "";
-      const d = await api(`/api/ledger/${cid}?direction=${isPur ? "purchase" : "sale"}${yrQ}${dfQ}${dtQ}&include_opening=${incOp}&include_draft=${incDraft}`);
+      const d = await api(`/api/ledger/${cid}?direction=${dirStr}${yrQ}${dfQ}${dtQ}&include_opening=${incOp}&include_draft=${incDraft}`);
+      _ledgerDetailCache[dirStr] = { cid, data: d };
+
       const card = document.getElementById(isPur ? "sup-ledger-detail-card" : "ledger-detail-card");
       card.style.display = "block";
       document.getElementById(isPur ? "sup-ledger-detail-title" : "ledger-detail-title").textContent =
@@ -4139,9 +4689,62 @@
       const partyNoteEl = document.getElementById(isPur ? "sup-ledger-detail-note" : "ledger-detail-note");
       if (partyNoteEl) partyNoteEl.value = d.customer.note || "";
 
-      const tbody = document.getElementById(isPur ? "tbody-sup-ledger-detail" : "tbody-ledger-detail");
+      renderLedgerDetailRows(dirStr);
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function renderLedgerDetailRows(dir = "sale") {
+      const isPur = dir === "purchase";
       const dirStr = isPur ? "purchase" : "sale";
-      tbody.innerHTML = d.events.map((ev, evIdx) => {
+      const cached = _ledgerDetailCache[dirStr];
+      if (!cached || !cached.data) return;
+      const { cid, data: d } = cached;
+      const tbody = document.getElementById(isPur ? "tbody-sup-ledger-detail" : "tbody-ledger-detail");
+
+      const cfDate = (document.getElementById(`cf-ld-${dirStr}-date`)?.value || "").trim().toLowerCase();
+      const cfKind = (document.getElementById(`cf-ld-${dirStr}-kind`)?.value || "").trim();
+      const cfRef = (document.getElementById(`cf-ld-${dirStr}-ref`)?.value || "").trim();
+      const cfDet = (document.getElementById(`cf-ld-${dirStr}-detail`)?.value || "").trim();
+      const cfDeb = (document.getElementById(`cf-ld-${dirStr}-debit`)?.value || "").trim();
+      const cfCred = (document.getElementById(`cf-ld-${dirStr}-credit`)?.value || "").trim();
+      const cfBal = (document.getElementById(`cf-ld-${dirStr}-bal`)?.value || "").trim();
+      const cfNote = (document.getElementById(`cf-ld-${dirStr}-note`)?.value || "").trim();
+
+      const kindTextOf = (ev) => ev.kind === "opening"
+        ? "Đầu kỳ"
+        : (ev.kind === "invoice"
+          ? (isPur ? "HĐ Đầu vào Hóa đơn" : "Hóa đơn Bán ra")
+          : (ev.kind === "bank_refund"
+            ? (isPur ? "Thu hoàn NCC" : "Chi hoàn KH")
+            : (ev.kind === "bank" ? (isPur ? "Chi NH Ngân hàng" : "Ngân hàng Thu NH") : (isPur ? "Chi khác TM Bù trừ" : "Thu khác TM Bù trừ"))));
+
+      const visibleEvents = (d.events || []).filter(ev => {
+        if (cfDate && !fmtDateVN(ev.date).toLowerCase().includes(cfDate) && !String(ev.date || "").includes(cfDate)) return false;
+        if (cfKind && !matchVN(kindTextOf(ev), cfKind)) return false;
+        if (cfRef && !matchVN(ev.ref || "", cfRef)) return false;
+        if (cfDet) {
+          const itemsTxt = (ev.items || []).map(it => it.item_name).join(" ");
+          const detTxt = `${ev.party_name || ""} ${ev.party_tax || ""} ${ev.matched_bank_sender || ""} ${ev.matched_tx_ref || ""} ${ev.bank_sender || ""} ${ev.description || ""} ${itemsTxt}`;
+          if (!matchVN(detTxt, cfDet)) return false;
+        }
+        if (cfDeb && !matchNumExpr(ev.debit || 0, cfDeb)) return false;
+        if (cfCred && !matchNumExpr(ev.credit || 0, cfCred)) return false;
+        if (cfBal && !matchNumExpr(ev.running_balance || 0, cfBal)) return false;
+        if (cfNote) {
+          const isUnmI = ev.kind === "invoice" && !ev.matched_tx_ref && (ev.debit || 0) > 0;
+          const isUnmB = ev.kind === "bank" && !ev.matched_invoices && ev.bank_tx_id;
+          const noteTxt = `${ev.note || ""} ${ev.user_note || ""} ${isUnmI ? "Chưa khớp NH" : ""} ${isUnmB ? "Chưa ghép HĐ" : ""}`;
+          if (!matchVN(noteTxt, cfNote)) return false;
+        }
+        return true;
+      });
+
+      if (!visibleEvents.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:16px;">Không có dòng chi tiết nào khớp bộ lọc cột.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = visibleEvents.map((ev, evIdx) => {
         let detailHtml = "";
         if (ev.kind === "invoice") {
           const taxLine = (ev.amount_before_tax || ev.tax_amount)
@@ -4246,7 +4849,6 @@
           <td class="details-cell">${sysNoteHtml}${userNoteBox}${rowActionHtml}</td>
         </tr>`;
       }).join("");
-      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
     let _imbContext = { invoiceId: 0, dir: "sale", customerId: 0, ref: "", date: "", amount: 0 };
@@ -4376,7 +4978,7 @@
       });
       toast("Đã lưu ghi chú!");
       const cid = dir === "purchase" ? state.activeSupplierId : state.activeCustomerId;
-      if (cid) await openLedgerDetail(cid, dir);
+      if (cid) await viewLedgerDetail(cid, dir);
     }
 
     function prefillNewAliasForCustomer(customerId, partyRole, customerType) {
@@ -4396,18 +4998,55 @@
       }
     }
 
+    function clearAliasesFilters() {
+      const fEl = document.getElementById("filter-alias-type");
+      if (fEl) fEl.value = "all";
+      ["search-aliases", "cf-al-type", "cf-al-canon", "cf-al-alias", "cf-al-acc", "cf-al-kw", "cf-al-note"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      _xlFilters.aliases = {};
+      document.querySelectorAll("[id^='xlb-aliases-']").forEach(b => b.classList.remove("active"));
+      _aliasSort = { key: "", dir: -1 };
+      _updateSortArrows(document.getElementById("tbody-aliases")?.closest("table"), _aliasSort, null);
+      resetPageAndRender("aliases", renderAliases);
+    }
+
     function renderAliases() {
       const fType = document.getElementById("filter-alias-type").value;
       const qRaw = document.getElementById("search-aliases").value.trim();
+      const cfType = (document.getElementById("cf-al-type")?.value || "").trim();
+      const cfCanon = (document.getElementById("cf-al-canon")?.value || "").trim();
+      const cfAlias = (document.getElementById("cf-al-alias")?.value || "").trim();
+      const cfAcc = (document.getElementById("cf-al-acc")?.value || "").trim();
+      const cfKw = (document.getElementById("cf-al-kw")?.value || "").trim();
+      const cfNote = (document.getElementById("cf-al-note")?.value || "").trim();
+
       const filtered = state.aliases.filter(a => {
         const ct = a.customer_type || "HKD / Công ty";
         const pr = a.party_role || "customer";
         if (fType === "role:supplier" && pr !== "supplier" && pr !== "both") return false;
         else if (fType === "role:customer" && pr !== "customer" && pr !== "both") return false;
         else if (fType !== "all" && !fType.startsWith("role:") && ct !== fType) return false;
+        const roleTxt = pr === "supplier" ? "Nhà cung cấp NCC" : (pr === "both" ? "KH NCC" : "Khách hàng");
+        if (cfType && !matchVN(`${ct} ${roleTxt}`, cfType)) return false;
+        if (cfCanon && !matchVN(`${a.canonical_name || ""} ${a.tax_code || ""}`, cfCanon)) return false;
+        if (cfAlias && !matchVN(a.alias_name || "Giống tên HĐ", cfAlias)) return false;
+        if (cfAcc && !matchVN(a.bank_account || "", cfAcc)) return false;
+        if (cfKw && !matchVN(a.keyword || "", cfKw)) return false;
+        if (cfNote && !matchVN(a.note || "", cfNote)) return false;
+        if (!_passXlFilters("aliases", a)) return false;
         if (!qRaw) return true;
         return matchVN(`${a.canonical_name} ${a.tax_code} ${a.alias_name} ${a.bank_account} ${a.keyword} ${a.note}`, qRaw);
       });
+
+      if (_aliasSort.key) {
+        const dir = _aliasSort.dir;
+        filtered.sort((a, b) => {
+          const k = _aliasSort.key;
+          return String(a[k] || "").localeCompare(String(b[k] || ""), "vi") * dir;
+        });
+      }
       document.getElementById("aliases-summary").textContent = `Tổng lọc: ${filtered.length} / ${state.aliases.length} dòng`;
 
       const tbody = document.getElementById("tbody-aliases");
