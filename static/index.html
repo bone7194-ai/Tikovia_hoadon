@@ -587,18 +587,21 @@
               </div>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:14px;margin-bottom:8px;flex-wrap:wrap;font-size:12.5px;">
+          <div style="display:flex;align-items:center;gap:18px;margin-bottom:8px;flex-wrap:wrap;font-size:12.5px;">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;color:#1e3a5f;">
               <input type="checkbox" id="chk-preview-before-import" checked />
-              <span>👁️ Luôn mở bảng chọn Sheet &amp; Cột để kiểm tra trước khi nhập Nháp (khuyên dùng)</span>
+              <span>👁️ Luôn mở bảng chọn Sheet &amp; Cột để kiểm tra trước khi nhập (khuyên dùng)</span>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:#047857;">
+              <input type="checkbox" id="chk-auto-post-import" checked onchange="syncImportModeUI()" />
+              <span>✅ Tự động Chốt thẳng vào Công nợ ngay khi nhập (không cần qua Khu Nháp)</span>
             </label>
           </div>
           <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
             <h3>Kéo thả file vào đây hoặc bấm để chọn file</h3>
             <p>Hỗ trợ chọn <strong>nhiều file cùng lúc</strong> (Hóa đơn Bán ra, Hóa đơn Đầu vào NCC, hoặc Sao kê Ngân hàng).</p>
-            <p class="muted" style="margin-top:6px;">
-              📝 <strong>An toàn số liệu:</strong> File mới nạp mặc định vào <strong>Khu Kiểm Tra Nháp</strong> (chưa cộng vào Công nợ).
-              Bạn kiểm tra &amp; đối chiếu riêng xong rồi mới bấm <strong>✅ Chốt vào Công Nợ</strong>.
+            <p id="dropzone-mode-note" class="muted" style="margin-top:6px;">
+              ✅ <strong>Chế độ Tự động cập nhật:</strong> File mới nạp sẽ <strong>Chốt thẳng vào Công nợ chính thức</strong> (bỏ dấu tích phía trên nếu muốn đưa vào Khu Nháp kiểm tra trước).
             </p>
           </div>
           <input id="fileInput" type="file" multiple accept=".csv,.xlsx,.xls,.xlsm" style="display:none" onchange="handleFiles(this.files)" />
@@ -1776,7 +1779,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="cancelMapperImport()">Hủy / Đóng</button>
-        <button class="btn btn-primary" onclick="submitMappedImport()">✅ Nhập Dữ Liệu Vào Khu Nháp</button>
+        <button id="btn-submit-mapped-import" class="btn btn-primary" onclick="submitMappedImport()">✅ Nhập &amp; Cập Nhật Công Nợ Ngay</button>
       </div>
     </div>
   </div>
@@ -2205,6 +2208,24 @@
 
     let _importQueue = [];
 
+    function isAutoPostImport() {
+      return document.getElementById("chk-auto-post-import")?.checked ?? true;
+    }
+
+    function syncImportModeUI() {
+      const autoPost = isAutoPostImport();
+      const note = document.getElementById("dropzone-mode-note");
+      if (note) {
+        note.innerHTML = autoPost
+          ? `✅ <strong>Chế độ Tự động cập nhật:</strong> File mới nạp sẽ <strong>Chốt thẳng vào Công nợ chính thức</strong> (bỏ dấu tích phía trên nếu muốn đưa vào Khu Nháp kiểm tra trước).`
+          : `📝 <strong>An toàn số liệu:</strong> File mới nạp sẽ vào <strong>Khu Kiểm Tra Nháp</strong> (chưa cộng vào Công nợ). Bạn kiểm tra xong rồi mới bấm <strong>✅ Chốt vào Công Nợ</strong>.`;
+      }
+      const btn = document.getElementById("btn-submit-mapped-import");
+      if (btn) {
+        btn.textContent = autoPost ? "✅ Nhập & Cập Nhật Công Nợ Ngay" : "✅ Nhập Dữ Liệu Vào Khu Nháp";
+      }
+    }
+
     async function handleFiles(files) {
       if (!files || !files.length) return;
       const usePreview = document.getElementById("chk-preview-before-import")?.checked ?? true;
@@ -2215,6 +2236,8 @@
         return;
       }
       const forceDir = document.getElementById("import-force-dir")?.value || "";
+      const autoPost = isAutoPostImport();
+      const ledgerStatus = autoPost ? "posted" : "draft";
       const log = document.getElementById("import-log");
       log.innerHTML = `<div class="badge badge-info">Đang đọc ${files.length} file...</div>`;
       let html = "";
@@ -2227,6 +2250,7 @@
           const headers = {
             "Content-Type": "application/octet-stream",
             "X-Filename": encodeURIComponent(file.name),
+            "X-Ledger-Status": ledgerStatus,
           };
           if (forceDir) headers["X-Force-Direction"] = forceDir;
           const res = await fetch("/api/import", {
@@ -2471,7 +2495,10 @@
       document.querySelectorAll(".map-col-sel").forEach(sel => {
         if (sel.value !== "") colMap[sel.dataset.key] = Number(sel.value);
       });
-      setTaskStatus(`Đang nhập Nháp theo cột đã chọn: ${file.name}...`);
+      const autoPost = isAutoPostImport();
+      const ledgerStatus = autoPost ? "posted" : "draft";
+      const targetLabel = autoPost ? "Công Nợ chính thức" : "Khu Nháp";
+      setTaskStatus(`Đang nhập vào ${targetLabel} theo cột đã chọn: ${file.name}...`);
       const res = await fetch("/api/import/mapped", {
         method: "POST",
         headers: {
@@ -2481,6 +2508,7 @@
           "X-Header-Row": headerRow,
           "X-Col-Map": encodeURIComponent(JSON.stringify(colMap)),
           "X-Sheets": encodeURIComponent(JSON.stringify(selectedSheets)),
+          "X-Ledger-Status": ledgerStatus,
         },
         body: file,
       });
@@ -2496,13 +2524,13 @@
       const logHtml = totalDup > 0
         ? `<div style="padding:10px; background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
             <div style="color:#b45309;">⚠️ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}) — Đã bỏ qua <strong>${invDup}</strong> HĐ &amp; <strong>${bankDup}</strong> GD NH trùng!</div>
-            <div style="margin-top:3px; color:#065f46;">✅ Đã nạp mới vào Khu Nháp: <strong>${d.invoices_inserted}</strong> HĐ và <strong>${d.bank_inserted}</strong> dòng NH.</div>
+            <div style="margin-top:3px; color:#065f46;">✅ Đã nạp mới vào <strong>${targetLabel}</strong>: <strong>${d.invoices_inserted}</strong> HĐ và <strong>${d.bank_inserted}</strong> dòng NH.</div>
           </div>`
         : `<div style="padding:8px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
-            ✅ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}): Đã nạp mới vào Khu Nháp <strong>${d.invoices_inserted}</strong> hóa đơn và <strong>${d.bank_inserted}</strong> dòng NH.
+            ✅ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}): Đã nạp mới vào <strong>${targetLabel}</strong> <strong>${d.invoices_inserted}</strong> hóa đơn và <strong>${d.bank_inserted}</strong> dòng NH.
           </div>`;
       document.getElementById("import-log").innerHTML = logHtml + document.getElementById("import-log").innerHTML;
-      toast(totalDup > 0 ? `Đã bỏ qua ${totalDup} dòng trùng, nạp mới ${d.invoices_inserted + d.bank_inserted} dòng!` : "Đã nhập dữ liệu vào Khu Nháp!");
+      toast(totalDup > 0 ? `Đã bỏ qua ${totalDup} dòng trùng, nạp mới ${d.invoices_inserted + d.bank_inserted} dòng vào ${targetLabel}!` : `Đã nhập dữ liệu vào ${targetLabel}!`);
       await refreshAll();
       clearTaskStatus(`✅ Đã nhập xong: ${file.name}`);
       if (_importQueue.length) {
