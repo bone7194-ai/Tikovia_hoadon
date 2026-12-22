@@ -199,7 +199,7 @@ def get_customer_ledger_summary(
         opp_cat = "sale_inflow" if dir_val == "purchase" else "debit_expense"
         opp_col = "credit_amount" if dir_val == "purchase" else "debit_amount"
 
-        # 1) Opposite-direction invoice customer_ids (bulk)
+        # 1) Opposite-direction invoice customer_ids in the SAME period (bulk)
         opp_inv_cids = {
             r[0]
             for r in conn.execute(
@@ -209,8 +209,9 @@ def get_customer_ledger_summary(
                   AND COALESCE(direction, 'sale') = ?
                   AND {VALID_INVOICE_STATUS_SQL}
                   {status_sql_i}
+                  {y_sql_inv}
                 """,
-                (opp_dir,),
+                [opp_dir, *yp_inv],
             ).fetchall()
         }
 
@@ -393,9 +394,9 @@ def get_customer_ledger_summary(
                     continue
                 if inv_cnt == 0 and bank_cnt == 0 and man_cnt == 0 and opening_bal == 0:
                     continue
-                if dir_val == "sale" and inv_cnt == 0 and prole == "supplier":
+                if dir_val == "sale" and inv_cnt == 0 and bank_cnt == 0 and prole == "supplier":
                     continue
-                if dir_val == "purchase" and inv_cnt == 0 and prole == "customer":
+                if dir_val == "purchase" and inv_cnt == 0 and bank_cnt == 0 and prole == "customer":
                     continue
             else:
                 if dir_val == "purchase" and not has_activity and prole not in ("supplier", "both"):
@@ -533,8 +534,9 @@ def get_customer_ledger_detail(
               AND COALESCE(direction, 'sale') = ?
               AND {VALID_INVOICE_STATUS_SQL}
               {status_sql_i}
+              {y_sql_inv_i.replace('i.', '')}
             """,
-            (customer_id, opp_dir),
+            [customer_id, opp_dir, *yp_inv_i],
         ).fetchone()[0]
         include_opp = (opp_inv_cnt == 0)
 

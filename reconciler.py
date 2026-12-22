@@ -73,12 +73,22 @@ def resolve_bank_customers(conn) -> int:
     cust_core_map: list[tuple[str, int, str]] = []
     cust_core_padded: list[tuple[str, str, int, str]] = []
     for c in customers:
-        for part in str(c["canonical_name"]).split("&"):
+        cname_raw = str(c["canonical_name"] or "")
+        seen_cb: set[str] = set()
+        # Always index the FULL canonical name first so names like "T&T" or "A&B" are never shattered.
+        parts = [cname_raw]
+        if " & " in cname_raw:
+            parts.extend(p.strip() for p in cname_raw.split(" & ") if p.strip())
+        for part in parts:
             cb = core_business_name(part)
-            if cb:
-                cust_core_map.append((cb, c["id"], c["party_role"]))
-                if len(cb) >= 8:
-                    cust_core_padded.append((f" {cb} ", cb, c["id"], c["party_role"]))
+            if not cb or cb in seen_cb:
+                continue
+            if part != cname_raw and len(cb) < 6:
+                continue
+            seen_cb.add(cb)
+            cust_core_map.append((cb, c["id"], c["party_role"]))
+            if len(cb) >= 8:
+                cust_core_padded.append((f" {cb} ", cb, c["id"], c["party_role"]))
 
     txs = conn.execute(
         "SELECT id, tx_category, extracted_sender, raw_counterparty, counterparty_account, details, customer_id FROM bank_transactions WHERE tx_category IN ('sale_inflow', 'debit_expense')"
