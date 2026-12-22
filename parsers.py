@@ -1188,11 +1188,13 @@ def save_parsed_records(
             existing_by_fp.setdefault(fp, []).append(ed)
 
         def _same_party_or_details(a_det: str, a_snd: str, b_det: str, b_snd: str) -> bool:
-            if a_det and b_det and a_det == b_det:
-                return True
+            # If both rows have counterparty names, they MUST match — never collapse
+            # two different companies just because both have generic details like "thanh toan hoa don".
             if a_snd and b_snd:
                 ac, bc = a_snd.replace(" ", ""), b_snd.replace(" ", "")
                 return ac == bc or (len(ac) >= 6 and len(bc) >= 6 and (ac in bc or bc in ac))
+            if a_det and b_det and a_det == b_det:
+                return True
             return False
 
         for tx in parsed["bank_transactions"]:
