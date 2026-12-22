@@ -309,10 +309,10 @@ def run_auto_reconcile(
                 """,
                 (tx_id, inv_id, matched_amt, diff, method, confidence, note, now_iso()),
             )
-            if tx.get("customer_id") and not inv.get("customer_id"):
+            if tx.get("customer_id") and not inv.get("customer_id") and confidence != "needs_alias":
                 conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (tx["customer_id"], inv_id))
                 inv["customer_id"] = tx["customer_id"]
-            elif inv.get("customer_id") and not tx.get("customer_id"):
+            elif inv.get("customer_id") and not tx.get("customer_id") and confidence != "needs_alias":
                 conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (inv["customer_id"], tx_id))
                 tx["customer_id"] = inv["customer_id"]
 
@@ -525,11 +525,12 @@ def run_auto_reconcile(
                 cands.sort(key=lambda x: (x[0], x[1]))
                 record_match(tx_id, cands[0][2]["id"], "name_amount", "high", "Khớp tên & số tiền")
 
-        # Pass 3.5: Unique 1-to-1 amount match for named invoices with different sender names (bucket-indexed O(N))
+        # Pass 3.5: Unique 1-to-1 amount match ONLY for blank-name retail invoices (khách lẻ trống tên)
+        # Never auto-match two DIFFERENT named parties by amount alone (e.g. Đặng Quang Khiêm vs Minh Quang Food).
         bucket_step = max(tolerance, 100)
         inv_buckets: dict[int, list[dict]] = {}
         for inv in unmatched_invs.values():
-            if inv.get("buyer_name") and inv["remaining_amount"] == inv["total_amount"]:
+            if (not (inv.get("buyer_name") or "").strip()) and inv["remaining_amount"] == inv["total_amount"]:
                 inv_buckets.setdefault(inv["total_amount"] // bucket_step, []).append(inv)
 
         tx_cands_map: dict[int, list[dict]] = {}

@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-15-v49"
+APP_VERSION = "2026-12-22-v50"
 
 from db import (
     BASE_DIR,
@@ -933,17 +933,49 @@ class AppHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/ledger/manual-payment/"):
                 pid = int(path.split("/")[-1])
+                deleted_mirror = False
                 with get_conn() as conn:
                     old = conn.execute("SELECT * FROM manual_payments WHERE id = ?", (pid,)).fetchone()
                     if old:
-                        log_action(
-                            conn, "manual_pay_delete",
-                            f"Xóa phiếu {'chi' if old['direction'] == 'purchase' else 'thu'} {int(old['amount'] or 0):,}đ",
-                            f"Ngày {old['pay_date']} • {old['note'] or ''}",
-                            "restore_row", {"table": "manual_payments", "data": dict(old)},
-                        )
+                        old_d = dict(old)
+                        rows_to_restore = [old_d]
+                        opp_dir = "purchase" if (old["direction"] or "sale") == "sale" else "sale"
+                        ptype_low = (old["payment_type"] or "").lower()
+                        note_str = (old["note"] or "").strip()
+                        mirror_row = None
+                        if "bù trừ" in ptype_low or "[tự cấn trừ" in note_str.lower():
+                            mirror_row = conn.execute(
+                                """
+                                SELECT * FROM manual_payments
+                                WHERE customer_id = ?
+                                  AND COALESCE(direction, 'sale') = ?
+                                  AND pay_date = ?
+                                  AND amount = ?
+                                  AND id != ?
+                                ORDER BY CASE WHEN created_at = ? THEN 0 ELSE 1 END, id DESC
+                                LIMIT 1
+                                """,
+                                (old["customer_id"], opp_dir, old["pay_date"], old["amount"], pid, old["created_at"]),
+                            ).fetchone()
+                        if mirror_row:
+                            rows_to_restore.append(dict(mirror_row))
+                            conn.execute("DELETE FROM manual_payments WHERE id = ?", (mirror_row["id"],))
+                            deleted_mirror = True
+                            log_action(
+                                conn, "manual_pay_delete_offset",
+                                f"Xóa bù trừ 2 chiều KH ↔ NCC: {int(old['amount'] or 0):,}đ",
+                                f"Ngày {old['pay_date']} • Đã xóa luôn phiếu đối ứng bên {'Nhà cung cấp' if opp_dir == 'purchase' else 'Khách hàng'}",
+                                "restore_rows", {"table": "manual_payments", "rows": rows_to_restore},
+                            )
+                        else:
+                            log_action(
+                                conn, "manual_pay_delete",
+                                f"Xóa phiếu {'chi' if old['direction'] == 'purchase' else 'thu'} {int(old['amount'] or 0):,}đ",
+                                f"Ngày {old['pay_date']} • {old['note'] or ''}",
+                                "restore_row", {"table": "manual_payments", "data": old_d},
+                            )
                     conn.execute("DELETE FROM manual_payments WHERE id = ?", (pid,))
-                return self._send_json({"ok": True})
+                return self._send_json({"ok": True, "deleted_mirror": deleted_mirror})
 
             self._send_json({"error": "Not found"}, status=404)
         except Exception as e:

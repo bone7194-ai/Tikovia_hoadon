@@ -516,6 +516,8 @@ def parse_rows_with_explicit_mapping(
 ) -> dict[str, Any]:
     """Parse rows using a user-confirmed header row index and column mapping."""
     invoices_parsed: list[dict[str, Any]] = []
+    inv_group_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+    inv_fallback_map: dict[tuple[str, str, str], dict[str, Any]] = {}
     bank_parsed: list[dict[str, Any]] = []
 
     for row in rows[header_row_idx + 1 :]:
@@ -539,32 +541,63 @@ def parse_rows_with_explicit_mapping(
             if not m_no:
                 continue
             inv_no = m_no.group(1).lstrip("0") or m_no.group(1)
+            series = get_cell("series") or "DEFAULT"
             total = parse_vn_number(get_cell("total"))
+            before_tax = parse_vn_number(get_cell("before_tax"))
+            tax_amt = parse_vn_number(get_cell("tax_amt"))
+            discount_amt = parse_vn_number(get_cell("discount"))
             inv_date = parse_vn_date(get_cell("invoice_date"))
             if total == 0 and not inv_date:
                 continue
-            invoices_parsed.append(
-                {
-                    "series": get_cell("series") or "DEFAULT",
+            s_tax = get_cell("seller_tax")
+            s_name = get_cell("seller_name")
+            b_tax = get_cell("buyer_tax")
+            b_name = get_cell("buyer_name")
+            status_val = get_cell("status")
+
+            tax_key = s_tax or b_tax
+            name_key = normalize_text(s_name or b_name)
+            gkey = (series, inv_no, tax_key)
+            fkey = (series, inv_no, name_key)
+            existing_grp = inv_group_map.get(gkey)
+            if existing_grp is None and not tax_key and name_key:
+                existing_grp = inv_fallback_map.get(fkey)
+            if existing_grp is not None:
+                if existing_grp["total_amount"] == 0 and total != 0:
+                    existing_grp["total_amount"] = total
+                if existing_grp["amount_before_tax"] == 0 and before_tax != 0:
+                    existing_grp["amount_before_tax"] = before_tax
+                if existing_grp["tax_amount"] == 0 and tax_amt != 0:
+                    existing_grp["tax_amount"] = tax_amt
+                if existing_grp["discount_amount"] == 0 and discount_amt != 0:
+                    existing_grp["discount_amount"] = discount_amt
+                if (not existing_grp["status"] or existing_grp["status"] == "Hóa đơn mới") and status_val:
+                    existing_grp["status"] = status_val
+            else:
+                rec_inv = {
+                    "series": series,
                     "invoice_no": inv_no,
                     "invoice_date": inv_date,
-                    "seller_tax_code": get_cell("seller_tax"),
-                    "seller_name": get_cell("seller_name"),
-                    "buyer_tax_code": get_cell("buyer_tax"),
-                    "buyer_name": get_cell("buyer_name"),
+                    "seller_tax_code": s_tax,
+                    "seller_name": s_name,
+                    "buyer_tax_code": b_tax,
+                    "buyer_name": b_name,
                     "buyer_address": get_cell("buyer_addr"),
                     "buyer_cccd": get_cell("buyer_cccd"),
-                    "amount_before_tax": parse_vn_number(get_cell("before_tax")),
-                    "tax_amount": parse_vn_number(get_cell("tax_amt")),
-                    "discount_amount": parse_vn_number(get_cell("discount")),
+                    "amount_before_tax": before_tax,
+                    "tax_amount": tax_amt,
+                    "discount_amount": discount_amt,
                     "total_amount": total,
-                    "status": get_cell("status") or "Hóa đơn mới",
+                    "status": status_val or "Hóa đơn mới",
                     "check_result": get_cell("check_res"),
                 }
-            )
+                inv_group_map[gkey] = rec_inv
+                if name_key and fkey not in inv_fallback_map:
+                    inv_fallback_map[fkey] = rec_inv
+                invoices_parsed.append(rec_inv)
         elif doc_type == "bank":
             if "TONG PHAT SINH" in joined_norm or "SO DU CUOI KY" in joined_norm or "CHUNG TU NAY DUOC XUAT TU DONG" in joined_norm:
-                break
+                continue
             tx_dt_raw = get_cell("tx_dt") or get_cell("acc_dt")
             tx_datetime = parse_vn_datetime(tx_dt_raw)
             if not tx_datetime or not re.match(r"^\d{4}-\d{2}-\d{2}", tx_datetime):
@@ -1042,7 +1075,7 @@ def save_parsed_records(
                     )
 
             existing = conn.execute(
-                "SELECT id FROM invoices WHERE direction = ? AND series = ? AND invoice_no = ? AND seller_tax_code = ?",
+                "SELECT id, total_amount, status, customer_id FROM invoices WHERE direction = ? AND series = ? AND invoice_no = ? AND seller_tax_code = ?",
                 (direction, inv["series"], inv["invoice_no"], inv["seller_tax_code"]),
             ).fetchone()
             if existing:
@@ -1051,6 +1084,31 @@ def save_parsed_records(
                 ref_lbl = f"{inv['series']}-{inv['invoice_no']}"
                 if len(inv_dup_samples) < 8 and ref_lbl not in inv_dup_samples:
                     inv_dup_samples.append(ref_lbl)
+                # Bổ sung thông tin còn thiếu (tiền 0đ, thiếu KH/NCC) hoặc cập nhật trạng thái thay thế/điều chỉnh nếu cần
+                ex_tot = int(existing["total_amount"] or 0)
+                new_tot = int(inv.get("total_amount") or 0)
+                new_st = (inv.get("status") or "").strip()
+                ex_st = (existing["status"] or "").strip()
+                if (ex_tot == 0 and new_tot != 0) or (existing["customer_id"] is None and cust_id is not None) or (new_st and new_st != ex_st and ("thay thế" in new_st.lower() or "điều chỉnh" in new_st.lower() or "hủy" in new_st.lower())):
+                    conn.execute(
+                        """
+                        UPDATE invoices
+                        SET total_amount = CASE WHEN total_amount = 0 AND ? != 0 THEN ? ELSE total_amount END,
+                            amount_before_tax = CASE WHEN amount_before_tax = 0 AND ? != 0 THEN ? ELSE amount_before_tax END,
+                            tax_amount = CASE WHEN tax_amount = 0 AND ? != 0 THEN ? ELSE tax_amount END,
+                            status = CASE WHEN ? != '' AND (LOWER(?) LIKE '%thay thế%' OR LOWER(?) LIKE '%điều chỉnh%' OR LOWER(?) LIKE '%hủy%') THEN ? ELSE status END,
+                            customer_id = COALESCE(customer_id, ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            new_tot, new_tot,
+                            inv["amount_before_tax"], inv["amount_before_tax"],
+                            inv["tax_amount"], inv["tax_amount"],
+                            new_st, new_st, new_st, new_st, new_st,
+                            cust_id, inv_id,
+                        ),
+                    )
+                    inv_updated += 1
                 # Chỉ bổ sung chi tiết hàng hóa nếu hóa đơn cũ chưa có dòng hàng hóa nào (tuyệt đối không nạp trùng hay ghi đè HĐ cũ)
                 inv_items = inv.get("items") or []
                 if inv_items:

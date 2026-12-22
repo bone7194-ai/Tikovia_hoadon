@@ -729,6 +729,18 @@ def undo_action_log(log_id: int) -> dict:
             vals = [data[k] for k in cols]
             ph = ",".join("?" for _ in cols)
             conn.execute(f"INSERT OR REPLACE INTO {tbl} ({','.join(cols)}) VALUES ({ph})", vals)
+        elif ukind == "restore_rows":
+            tbl = payload.get("table", "")
+            rows_data = payload.get("rows") or []
+            if tbl not in ALLOWED_TABLES or not isinstance(rows_data, list) or not rows_data:
+                raise ValueError("Dữ liệu khôi phục không hợp lệ.")
+            for data in rows_data:
+                if not isinstance(data, dict) or not data:
+                    continue
+                cols = [k for k in data.keys() if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", k)]
+                vals = [data[k] for k in cols]
+                ph = ",".join("?" for _ in cols)
+                conn.execute(f"INSERT OR REPLACE INTO {tbl} ({','.join(cols)}) VALUES ({ph})", vals)
         elif ukind == "update_fields":
             tbl = payload.get("table", "")
             rid = int(payload.get("id") or 0)

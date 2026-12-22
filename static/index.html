@@ -5628,9 +5628,9 @@
     }
 
     async function deleteManualPay(id) {
-      if (!confirm("Xóa phiếu thu/chi tiền mặt — bù trừ này?")) return;
-      await api(`/api/ledger/manual-payment/${id}`, { method: "DELETE" });
-      toast("Đã xóa phiếu thu/chi bổ sung.");
+      if (!confirm("Xóa phiếu thu/chi tiền mặt — bù trừ này? (Nếu là Bù trừ công nợ 2 chiều, hệ thống sẽ xóa luôn phiếu đối ứng bên KH/NCC còn lại)")) return;
+      const res = await api(`/api/ledger/manual-payment/${id}`, { method: "DELETE" });
+      toast(res.deleted_mirror ? "🔄 Đã xóa phiếu bù trừ ở cả 2 bên KH & NCC!" : "Đã xóa phiếu thu/chi bổ sung.");
       await refreshAll();
     }
 
