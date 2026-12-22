@@ -537,7 +537,9 @@ def parse_rows_with_explicit_mapping(
             inv_no_raw = get_cell("invoice_no")
             if not inv_no_raw:
                 continue
-            m_no = re.search(r"(\d+)", inv_no_raw)
+            m_no = re.search(r"(\d+)\s*$", inv_no_raw)
+            if not m_no:
+                m_no = re.search(r"(\d+)", inv_no_raw)
             if not m_no:
                 continue
             inv_no = m_no.group(1).lstrip("0") or m_no.group(1)
@@ -1216,7 +1218,12 @@ def save_parsed_records(
                             existing = c
                             break
                     else:
-                        if tx_norm_det and tx_norm_det == c_norm_det:
+                        if (
+                            (_is_auto_tx(tx_no) or _is_auto_tx(c["tx_no"]))
+                            and tx_norm_det
+                            and tx_norm_det == c_norm_det
+                            and (not tx_norm_snd or not c_norm_snd or _same_party_or_details(tx_norm_det, tx_norm_snd, c_norm_det, c_norm_snd))
+                        ):
                             existing = c
                             break
 
@@ -1247,6 +1254,18 @@ def save_parsed_records(
                     updates.append("counterparty_bank = ?")
                     up_params.append(tx["counterparty_bank"])
                     existing["counterparty_bank"] = tx["counterparty_bank"]
+                if tx.get("raw_counterparty") and not (existing.get("raw_counterparty") or ""):
+                    updates.append("raw_counterparty = ?")
+                    up_params.append(tx["raw_counterparty"])
+                    existing["raw_counterparty"] = tx["raw_counterparty"]
+                if tx.get("extracted_sender") and not (existing.get("extracted_sender") or ""):
+                    updates.append("extracted_sender = ?")
+                    up_params.append(tx["extracted_sender"])
+                    existing["extracted_sender"] = tx["extracted_sender"]
+                if tx.get("details") and not (existing.get("details") or ""):
+                    updates.append("details = ?")
+                    up_params.append(tx["details"])
+                    existing["details"] = tx["details"]
                 if updates:
                     up_params.append(existing["id"])
                     conn.execute(f"UPDATE bank_transactions SET {', '.join(updates)} WHERE id = ?", up_params)
@@ -1280,6 +1299,8 @@ def save_parsed_records(
                 "debit_amount": tx_deb,
                 "credit_amount": tx_cred,
                 "details": tx.get("details") or "",
+                "raw_counterparty": tx.get("raw_counterparty") or "",
+                "extracted_sender": tx.get("extracted_sender") or "",
                 "explicit_invoice_ref": tx.get("explicit_invoice_ref") or "",
                 "note": tx.get("note") or "",
                 "counterparty_account": tx.get("counterparty_account") or "",

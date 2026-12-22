@@ -130,6 +130,29 @@ def resolve_bank_customers(conn) -> int:
                     matched_cid = role_cands[0][3]
                     break
 
+        if not matched_cid and tx["details"]:
+            # Fallback: match distinctive customer/supplier business names inside transfer details
+            # (e.g. when raw_counterparty is blank, truncated, or a bank/gateway name)
+            nd_det = normalize_text(tx["details"])
+            nd_core = core_business_name(tx["details"])
+            want_supplier = tx["tx_category"] == "debit_expense"
+            det_cands = []
+            for cb, cid, prole in cust_core_map:
+                if len(cb) < 8:
+                    continue
+                if re.search(rf"(?<![A-Z0-9]){re.escape(cb)}(?![A-Z0-9])", nd_det) or (
+                    nd_core and re.search(rf"(?<![A-Z0-9]){re.escape(cb)}(?![A-Z0-9])", nd_core)
+                ):
+                    role_match = (prole in ("supplier", "both")) if want_supplier else (prole != "supplier")
+                    det_cands.append((0 if role_match else 1, -len(cb), cid))
+            if det_cands:
+                det_cands.sort()
+                # Only auto-assign when top match is unambiguous (not tied with a different customer_id)
+                top_cid = det_cands[0][2]
+                tied_other = [c for c in det_cands if c[0] == det_cands[0][0] and c[1] == det_cands[0][1] and c[2] != top_cid]
+                if not tied_other:
+                    matched_cid = top_cid
+
         if matched_cid:
             conn.execute(
                 "UPDATE bank_transactions SET customer_id = ? WHERE id = ?",
