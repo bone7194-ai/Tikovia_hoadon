@@ -1178,12 +1178,20 @@ def save_parsed_records(
         existing_by_txno: dict[str, dict] = {}
         existing_by_fp: dict[tuple, list[dict]] = {}
         for er in conn.execute(
-            "SELECT id, tx_no, tx_datetime, debit_amount, credit_amount, details, explicit_invoice_ref, note, counterparty_account, counterparty_bank, customer_id FROM bank_transactions"
+            "SELECT id, tx_no, tx_datetime, debit_amount, credit_amount, details, extracted_sender, raw_counterparty, explicit_invoice_ref, note, counterparty_account, counterparty_bank, customer_id FROM bank_transactions"
         ).fetchall():
             ed = dict(er)
             existing_by_txno[ed["tx_no"]] = ed
             fp = (str(ed["tx_datetime"] or "").strip(), int(ed["debit_amount"] or 0), int(ed["credit_amount"] or 0))
             existing_by_fp.setdefault(fp, []).append(ed)
+
+        def _same_party_or_details(a_det: str, a_snd: str, b_det: str, b_snd: str) -> bool:
+            if a_det and b_det and a_det == b_det:
+                return True
+            if a_snd and b_snd:
+                ac, bc = a_snd.replace(" ", ""), b_snd.replace(" ", "")
+                return ac == bc or (len(ac) >= 6 and len(bc) >= 6 and (ac in bc or bc in ac))
+            return False
 
         for tx in parsed["bank_transactions"]:
             tx_no = tx["tx_no"]
@@ -1191,6 +1199,7 @@ def save_parsed_records(
             tx_deb = int(tx["debit_amount"] or 0)
             tx_cred = int(tx["credit_amount"] or 0)
             tx_norm_det = normalize_text(tx.get("details") or "")
+            tx_norm_snd = normalize_text(tx.get("extracted_sender") or tx.get("raw_counterparty") or "")
             fp = (tx_dt, tx_deb, tx_cred)
 
             existing = existing_by_txno.get(tx_no)
@@ -1199,10 +1208,11 @@ def save_parsed_records(
                 has_exact_time = len(tx_dt) >= 19 and not tx_dt.endswith("00:00:00")
                 for c in cands:
                     c_norm_det = normalize_text(c.get("details") or "")
+                    c_norm_snd = normalize_text(c.get("extracted_sender") or c.get("raw_counterparty") or "")
                     if has_exact_time:
-                        # Exact timestamp down to the second + exact debit/credit amount
-                        # Require either one is AUTO- or details match/overlap
-                        if _is_auto_tx(tx_no) or _is_auto_tx(c["tx_no"]) or (tx_norm_det and tx_norm_det == c_norm_det):
+                        # Exact timestamp down to the second + exact debit/credit amount:
+                        # MUST also match normalized details OR counterparty sender name (never collapse two different parties sharing a timestamp)
+                        if (_is_auto_tx(tx_no) or _is_auto_tx(c["tx_no"]) or (tx_norm_det and tx_norm_det == c_norm_det)) and _same_party_or_details(tx_norm_det, tx_norm_snd, c_norm_det, c_norm_snd):
                             existing = c
                             break
                     else:
@@ -1353,16 +1363,16 @@ def deduplicate_existing_bank_transactions(conn) -> dict[str, Any]:
         if len(items) < 2:
             continue
         has_exact_time = len(dt) >= 19 and not dt.endswith("00:00:00")
-        # If no exact second timestamp, group strictly by normalized details to avoid collapsing distinct transfers
-        if has_exact_time:
-            subgroups = [items]
-        else:
-            by_det: dict[str, list[dict]] = {}
-            for it in items:
-                nd = normalize_text(it.get("details") or "")
-                if nd:
-                    by_det.setdefault(nd, []).append(it)
-            subgroups = [g for g in by_det.values() if len(g) >= 2]
+        # Group strictly by (tx_datetime, debit, credit) AND matching normalized details/sender so distinct transfers at the same second are never merged
+        by_sub: dict[tuple[str, str], list[dict]] = {}
+        for it in items:
+            nd = normalize_text(it.get("details") or "")
+            ns = normalize_text(it.get("extracted_sender") or it.get("raw_counterparty") or "").replace(" ", "")
+            if has_exact_time:
+                by_sub.setdefault((nd, ns[:14]), []).append(it)
+            elif nd:
+                by_sub.setdefault((nd, ""), []).append(it)
+        subgroups = [g for g in by_sub.values() if len(g) >= 2]
 
         for sg in subgroups:
             if len(sg) < 2:
