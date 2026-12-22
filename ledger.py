@@ -2,6 +2,25 @@ from typing import Any
 from db import get_conn, classify_party_kind, VALID_INVOICE_STATUS_SQL, VALID_INV_I_STATUS_SQL, is_excluded_invoice_status
 
 
+def _refund_sql(prefix: str = "b.") -> str:
+    det = f"LOWER(COALESCE({prefix}details, '') || ' ' || COALESCE({prefix}note, ''))"
+    kws = (
+        "hoàn trả", "hoan tra",
+        "hoàn tiền", "hoan tien",
+        "trả lại", "tra lai",
+        "chuyển lại", "chuyen lai",
+        "chuyển dư", "chuyen du",
+        "chuyển thừa", "chuyen thua",
+        "chuyển nhầm", "chuyen nham",
+        "ck nhầm", "ck nham",
+        "ck dư", "ck du",
+        "ck thừa", "ck thua",
+        "hoàn lại", "hoan lai",
+        "refund",
+    )
+    return "(" + " OR ".join(f"{det} LIKE '%{k}%'" for k in kws) + ")"
+
+
 def _date_filter_sql(col: str, year: str, date_from: str, date_to: str) -> tuple[str, list[str]]:
     parts: list[str] = []
     params: list[str] = []
@@ -279,6 +298,7 @@ def get_customer_ledger_summary(
         }
 
         # 4) Opposite-direction unmatched bank refunds aggregated by customer_id (bulk)
+        # Always include refund-worded unmatched inflows on AP (purchase) even if party also has sales invoices.
         opp_bank_by_cid = {
             r["customer_id"]: (r["cnt"], r["total"])
             for r in conn.execute(
@@ -300,6 +320,30 @@ def get_customer_ledger_summary(
                 [opp_cat, opp_dir, *yp_bank],
             ).fetchall()
         }
+        refund_only_opp_by_cid: dict[int, tuple[int, int]] = {}
+        if dir_val == "purchase":
+            refund_only_opp_by_cid = {
+                r["customer_id"]: (r["cnt"], r["total"])
+                for r in conn.execute(
+                    f"""
+                    SELECT b.customer_id, COUNT(*) AS cnt, COALESCE(SUM(b.credit_amount), 0) AS total
+                    FROM bank_transactions b
+                    WHERE b.tx_category = 'sale_inflow'
+                      AND b.credit_amount > 0
+                      AND b.customer_id IS NOT NULL
+                      AND {_refund_sql('b.')}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM reconciliations r
+                          JOIN invoices i ON i.id = r.invoice_id
+                          WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = 'sale'
+                      )
+                      {status_sql_b}
+                      {y_sql_bank}
+                    GROUP BY b.customer_id
+                    """,
+                    [*yp_bank],
+                ).fetchall()
+            }
 
         # 5) VAT rounding diffs aggregated by customer_id (bulk)
         diff_by_cid = {
@@ -376,7 +420,7 @@ def get_customer_ledger_summary(
 
             inv_cnt, total_inv = inv_by_cid.get(cid, (0, 0))
             bank_cnt, total_bank = bank_by_cid.get(cid, (0, 0))
-            opp_bank_cnt, opp_bank_total = opp_bank_by_cid.get(cid, (0, 0)) if include_opp else (0, 0)
+            opp_bank_cnt, opp_bank_total = opp_bank_by_cid.get(cid, (0, 0)) if include_opp else refund_only_opp_by_cid.get(cid, (0, 0))
             rounding_diff = diff_by_cid.get(cid, 0)
             man_cnt, total_man = man_by_cid.get(cid, (0, 0))
 
@@ -559,6 +603,26 @@ def get_customer_ledger_detail(
                 ORDER BY b.tx_datetime ASC
                 """,
                 [opp_cat, customer_id, opp_dir, *yp_bank],
+            ).fetchall()
+        elif dir_val == "purchase":
+            opp_bank_txs = conn.execute(
+                f"""
+                SELECT b.*
+                FROM bank_transactions b
+                WHERE b.tx_category = 'sale_inflow'
+                  AND b.credit_amount > 0
+                  AND b.customer_id = ?
+                  AND {_refund_sql('b.')}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM reconciliations r
+                      JOIN invoices i ON i.id = r.invoice_id
+                      WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = 'sale'
+                  )
+                  {status_sql_b}
+                  {y_sql_bank}
+                ORDER BY b.tx_datetime ASC
+                """,
+                [customer_id, *yp_bank],
             ).fetchall()
 
         manual_pays = conn.execute(
