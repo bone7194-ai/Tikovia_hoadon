@@ -71,11 +71,14 @@ def resolve_bank_customers(conn) -> int:
                 keyword_list.append((nk, a["customer_id"]))
 
     cust_core_map: list[tuple[str, int, str]] = []
+    cust_core_padded: list[tuple[str, str, int, str]] = []
     for c in customers:
         for part in str(c["canonical_name"]).split("&"):
             cb = core_business_name(part)
             if cb:
                 cust_core_map.append((cb, c["id"], c["party_role"]))
+                if len(cb) >= 8:
+                    cust_core_padded.append((f" {cb} ", cb, c["id"], c["party_role"]))
 
     txs = conn.execute(
         "SELECT id, tx_category, extracted_sender, raw_counterparty, counterparty_account, details, customer_id FROM bank_transactions WHERE tx_category IN ('sale_inflow', 'debit_expense')"
@@ -131,18 +134,16 @@ def resolve_bank_customers(conn) -> int:
                     break
 
         if not matched_cid and tx["details"]:
-            # Fallback: match distinctive customer/supplier business names inside transfer details
+            # Fast whole-word fallback: match distinctive customer/supplier business names inside transfer details
             # (e.g. when raw_counterparty is blank, truncated, or a bank/gateway name)
             nd_det = normalize_text(tx["details"])
             nd_core = core_business_name(tx["details"])
+            padded_det = f" {nd_det} " if nd_det else ""
+            padded_core = f" {nd_core} " if nd_core else ""
             want_supplier = tx["tx_category"] == "debit_expense"
             det_cands = []
-            for cb, cid, prole in cust_core_map:
-                if len(cb) < 8:
-                    continue
-                if re.search(rf"(?<![A-Z0-9]){re.escape(cb)}(?![A-Z0-9])", nd_det) or (
-                    nd_core and re.search(rf"(?<![A-Z0-9]){re.escape(cb)}(?![A-Z0-9])", nd_core)
-                ):
+            for cb_pad, cb, cid, prole in cust_core_padded:
+                if (padded_det and cb_pad in padded_det) or (padded_core and cb_pad in padded_core):
                     role_match = (prole in ("supplier", "both")) if want_supplier else (prole != "supplier")
                     det_cands.append((0 if role_match else 1, -len(cb), cid))
             if det_cands:
