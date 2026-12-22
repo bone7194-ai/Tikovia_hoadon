@@ -1077,7 +1077,7 @@ def save_parsed_records(
                     )
 
             existing = conn.execute(
-                "SELECT id, total_amount, status, customer_id FROM invoices WHERE direction = ? AND series = ? AND invoice_no = ? AND seller_tax_code = ?",
+                "SELECT id, total_amount, status, customer_id, buyer_name, buyer_tax_code, seller_name, seller_tax_code FROM invoices WHERE direction = ? AND series = ? AND invoice_no = ? AND seller_tax_code = ?",
                 (direction, inv["series"], inv["invoice_no"], inv["seller_tax_code"]),
             ).fetchone()
             if existing:
@@ -1086,12 +1086,21 @@ def save_parsed_records(
                 ref_lbl = f"{inv['series']}-{inv['invoice_no']}"
                 if len(inv_dup_samples) < 8 and ref_lbl not in inv_dup_samples:
                     inv_dup_samples.append(ref_lbl)
-                # Bổ sung thông tin còn thiếu (tiền 0đ, thiếu KH/NCC) hoặc cập nhật trạng thái thay thế/điều chỉnh nếu cần
+                # Bổ sung thông tin còn thiếu (tiền 0đ, thiếu KH/NCC, thiếu tên/MST người mua-bán) hoặc cập nhật trạng thái thay thế/điều chỉnh nếu cần
                 ex_tot = int(existing["total_amount"] or 0)
                 new_tot = int(inv.get("total_amount") or 0)
                 new_st = (inv.get("status") or "").strip()
                 ex_st = (existing["status"] or "").strip()
-                if (ex_tot == 0 and new_tot != 0) or (existing["customer_id"] is None and cust_id is not None) or (new_st and new_st != ex_st and ("thay thế" in new_st.lower() or "điều chỉnh" in new_st.lower() or "hủy" in new_st.lower())):
+                need_bname = not (existing["buyer_name"] or "").strip() and bool((inv.get("buyer_name") or "").strip())
+                need_btax = not (existing["buyer_tax_code"] or "").strip() and bool((inv.get("buyer_tax_code") or "").strip())
+                need_sname = not (existing["seller_name"] or "").strip() and bool((inv.get("seller_name") or "").strip())
+                need_stax = not (existing["seller_tax_code"] or "").strip() and bool((inv.get("seller_tax_code") or "").strip())
+                if (
+                    (ex_tot == 0 and new_tot != 0)
+                    or (existing["customer_id"] is None and cust_id is not None)
+                    or need_bname or need_btax or need_sname or need_stax
+                    or (new_st and new_st != ex_st and ("thay thế" in new_st.lower() or "điều chỉnh" in new_st.lower() or "hủy" in new_st.lower()))
+                ):
                     conn.execute(
                         """
                         UPDATE invoices
@@ -1099,6 +1108,10 @@ def save_parsed_records(
                             amount_before_tax = CASE WHEN amount_before_tax = 0 AND ? != 0 THEN ? ELSE amount_before_tax END,
                             tax_amount = CASE WHEN tax_amount = 0 AND ? != 0 THEN ? ELSE tax_amount END,
                             status = CASE WHEN ? != '' AND (LOWER(?) LIKE '%thay thế%' OR LOWER(?) LIKE '%điều chỉnh%' OR LOWER(?) LIKE '%hủy%') THEN ? ELSE status END,
+                            buyer_name = CASE WHEN COALESCE(buyer_name, '') = '' AND ? != '' THEN ? ELSE buyer_name END,
+                            buyer_tax_code = CASE WHEN COALESCE(buyer_tax_code, '') = '' AND ? != '' THEN ? ELSE buyer_tax_code END,
+                            seller_name = CASE WHEN COALESCE(seller_name, '') = '' AND ? != '' THEN ? ELSE seller_name END,
+                            seller_tax_code = CASE WHEN COALESCE(seller_tax_code, '') = '' AND ? != '' THEN ? ELSE seller_tax_code END,
                             customer_id = COALESCE(customer_id, ?)
                         WHERE id = ?
                         """,
@@ -1107,6 +1120,10 @@ def save_parsed_records(
                             inv["amount_before_tax"], inv["amount_before_tax"],
                             inv["tax_amount"], inv["tax_amount"],
                             new_st, new_st, new_st, new_st, new_st,
+                            inv["buyer_name"], inv["buyer_name"],
+                            inv["buyer_tax_code"], inv["buyer_tax_code"],
+                            inv["seller_name"], inv["seller_name"],
+                            inv["seller_tax_code"], inv["seller_tax_code"],
                             cust_id, inv_id,
                         ),
                     )

@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-22-v56"
+APP_VERSION = "2026-12-22-v57"
 
 from db import (
     BASE_DIR,
@@ -1190,7 +1190,7 @@ class AppHandler(BaseHTTPRequestHandler):
             d = dict(r)
             idir = d.get("direction") or "sale"
             is_pur = idir == "purchase"
-            pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or ""
+            pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or (d.get("canonical_name") or "")
             ptax = (d.get("seller_tax_code") if is_pur else d.get("buyer_tax_code")) or ""
             d["direction"] = idir
             d["party_name"] = pname
@@ -1259,7 +1259,7 @@ class AppHandler(BaseHTTPRequestHandler):
             d = dict(r)
             idir = d["inv_direction"]
             is_pur = idir == "purchase"
-            pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or ""
+            pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or (d.get("canonical_name") or "")
             ptax = (d.get("seller_tax_code") if is_pur else d.get("buyer_tax_code")) or ""
             d["party_kind"] = classify_party_kind(pname, ptax, direction=idir)
             d["party_name"] = pname
