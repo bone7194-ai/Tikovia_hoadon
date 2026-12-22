@@ -3800,22 +3800,38 @@
         return;
       }
 
+      const REFUND_KEYWORDS = [
+        "hoan tra", "hoan tien", "tra lai", "chuyen lai", "chuyen du",
+        "chuyen thua", "chuyen nham", "ck nham", "ck du", "ck thua",
+        "tra tien du", "tra tien thua", "refund", "hoan lai",
+      ];
+      const isRefundText = (b) => {
+        const hay = normVN(`${b.details || ""} ${b.note || ""}`);
+        return REFUND_KEYWORDS.some(k => hay.includes(k));
+      };
+
       tbody.innerHTML = slice.map((b, idx) => {
         const sender = b.extracted_sender || b.raw_counterparty || "";
         const isDeb = (b.debit_amount || 0) > 0 && !(b.credit_amount > 0);
         const isIgn = b.tx_category === "ignored" || b.tx_category === "debit_ignored";
+        const isSupRefund = !isDeb && (b.credit_amount || 0) > 0 && b.party_role === "supplier";
+        const isRefund = isRefundText(b) || isSupRefund;
         const roleTag = b.party_role === "supplier" ? "🏭 " : (b.party_role === "both" ? "🔄 " : "");
         const matchedHtml = b.matched_invoices
           ? `<span class="badge badge-success">✅ ${esc(b.matched_invoices)}</span><div class="muted">${fmtMoney(b.matched_amount)}</div>`
           : `<span class="muted">—</span>`;
         const restoreCat = isDeb ? "debit_expense" : "sale_inflow";
         const ignoreCat = isDeb ? "debit_ignored" : "ignored";
+        const rowStyle = isRefund ? ' style="background:#fef2f2; box-shadow:inset 4px 0 0 #dc2626;"' : "";
+        const refundBadge = isSupRefund
+          ? `<div style="margin-top:3px;"><span class="badge" style="background:#fee2e2;color:#b91c1c;border:1px solid #f87171;font-weight:700;">🔴 NCC hoàn trả → Công nợ NCC</span></div>`
+          : (isRefund ? `<div style="margin-top:3px;"><span class="badge" style="background:#fee2e2;color:#b91c1c;border:1px solid #f87171;font-weight:700;">🔴 Hoàn trả / Chuyển dư — Kiểm tra công nợ!</span></div>` : "");
         return `
-        <tr>
+        <tr${rowStyle}>
           <td class="stt">${start + idx + 1}</td>
           <td style="white-space:nowrap;">${esc(fmtDateVN(b.tx_datetime))}</td>
           <td><code>${esc(b.tx_no)}</code></td>
-          <td class="num" style="color:#047857; font-weight:${b.credit_amount ? 700 : 400};">${b.credit_amount ? fmtMoney(b.credit_amount) : ""}</td>
+          <td class="num" style="color:${isRefund && !isDeb ? "#b91c1c" : "#047857"}; font-weight:${b.credit_amount ? 700 : 400};">${b.credit_amount ? fmtMoney(b.credit_amount) : ""}</td>
           <td class="num" style="color:#b91c1c; font-weight:${b.debit_amount ? 700 : 400};">${b.debit_amount ? fmtMoney(b.debit_amount) : ""}</td>
           <td>
             <strong>${esc(sender)}</strong>
@@ -3831,6 +3847,7 @@
           <td style="white-space:nowrap;">${matchedHtml}</td>
           <td>
             ${catBadge[b.tx_category] || esc(b.tx_category)}
+            ${refundBadge}
             ${b.note ? `<div style="margin-top:3px;font-size:11.5px;color:#0369a1;">📝 ${esc(b.note)}</div>` : ""}
           </td>
           <td style="white-space:nowrap;">
