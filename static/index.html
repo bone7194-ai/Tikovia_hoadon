@@ -3847,12 +3847,15 @@
           <td style="white-space:nowrap;">${matchedHtml}</td>
           <td>
             ${catBadge[b.tx_category] || esc(b.tx_category)}
+            ${b.ledger_target === "supplier" ? `<div style="margin-top:3px;"><span class="badge" style="background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;">🏭 Ép sang CN NCC</span></div>` : ""}
+            ${b.ledger_target === "customer" ? `<div style="margin-top:3px;"><span class="badge" style="background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;">🏢 Ép sang CN KH</span></div>` : ""}
             ${refundBadge}
             ${b.note ? `<div style="margin-top:3px;font-size:11.5px;color:#0369a1;">📝 ${esc(b.note)}</div>` : ""}
           </td>
           <td style="white-space:nowrap;">
             ${!b.matched_invoices ? `<button class="btn btn-sm btn-primary" onclick="openMatchModal(${b.id})">${isDeb ? "Ghép HĐ NCC" : "Ghép HĐ"}</button>` : ""}
             <button class="btn btn-sm" onclick="openBankAliasModal(${b.id})">${b.canonical_name ? "Đổi gán" : "Gán KH/NCC"}</button>
+            ${b.canonical_name ? `<button class="btn btn-sm btn-danger" title="Gỡ gán khỏi công nợ (không xóa dòng sao kê)" onclick="unassignBankFromLedger(${b.id}, '${esc(b.tx_no)}')">✖ Gỡ gán</button>` : ""}
             ${!isIgn
               ? `<button class="btn btn-sm" onclick="setBankCat(${b.id}, '${ignoreCat}')">${isDeb ? "Không cần HĐ" : "Bỏ qua"}</button>`
               : `<button class="btn btn-sm btn-success" onclick="setBankCat(${b.id}, '${restoreCat}')">Khôi phục</button>`}
@@ -4866,13 +4869,23 @@
           : "";
         const isUnmatchedInv = ev.kind === "invoice" && !ev.matched_tx_ref && (ev.debit || 0) > 0;
         const isUnmatchedBank = ev.kind === "bank" && !ev.matched_invoices && ev.bank_tx_id;
+        const isBankRow = (ev.kind === "bank" || ev.kind === "bank_refund") && ev.bank_tx_id;
+        const routeBtnHtml = isBankRow
+          ? (isPur
+              ? `<button class="btn btn-sm" style="background:#e0f2fe;border-color:#7dd3fc;color:#075985;" title="Chuyển giao dịch NH này sang Sổ Công nợ Khách hàng" onclick="moveBankLedgerTarget(${ev.bank_tx_id}, 'customer', '${esc(ev.ref)}')">🏢 Sang CN KH</button>`
+              : `<button class="btn btn-sm" style="background:#ede9fe;border-color:#c4b5fd;color:#5b21b6;" title="Chuyển giao dịch NH này sang Sổ Công nợ Nhà cung cấp" onclick="moveBankLedgerTarget(${ev.bank_tx_id}, 'supplier', '${esc(ev.ref)}')">🏭 Sang CN NCC</button>`)
+            + `<button class="btn btn-sm" onclick="openBankAliasModal(${ev.bank_tx_id})">🔁 Đổi KH/NCC</button>`
+            + `<button class="btn btn-sm btn-danger" title="Gỡ giao dịch này khỏi công nợ (không xóa dòng sao kê NH)" onclick="unassignBankFromLedger(${ev.bank_tx_id}, '${esc(ev.ref)}')">✖ Gỡ</button>`
+          : "";
         const mainActionBtn = ev.kind === "invoice"
           ? `${isUnmatchedInv ? `<button class="btn btn-sm btn-primary" onclick="openInvBankMatchModal(${ev.invoice_id}, '${dirStr}', ${cid}, '${esc(ev.ref)}', '${esc(ev.date)}', ${ev.debit || 0})">🔗 Ghép NH</button>` : ""}<button class="btn btn-sm btn-success" onclick="openManualPayModal('${dirStr}', {customerId:${cid}, date:'${esc(ev.date)}', amount:${remInvAmt}, ref:'${esc(ev.ref)}'})">💵 ${isPur ? "Chi TM / Bù trừ" : "Thu TM / Bù trừ"}</button>`
           : (isUnmatchedBank
-            ? `<button class="btn btn-sm btn-primary" onclick="openMatchModal(${ev.bank_tx_id})">🔗 Ghép HĐ</button>`
-            : (ev.kind === "manual" && ev.manual_payment_id
-              ? `<button class="btn btn-sm btn-danger" onclick="deleteManualPay(${ev.manual_payment_id})">🗑 Xóa phiếu</button>`
-              : ""));
+            ? `<button class="btn btn-sm btn-primary" onclick="openMatchModal(${ev.bank_tx_id})">🔗 Ghép HĐ</button>${routeBtnHtml}`
+            : (isBankRow
+              ? routeBtnHtml
+              : (ev.kind === "manual" && ev.manual_payment_id
+                ? `<button class="btn btn-sm btn-danger" onclick="deleteManualPay(${ev.manual_payment_id})">🗑 Xóa phiếu</button>`
+                : "")));
         const rowActionHtml = (mainActionBtn || noteBtnHtml)
           ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">${mainActionBtn}${noteBtnHtml}</div>${inlineNoteEditor}`
           : "";
@@ -5676,6 +5689,29 @@
       if (!confirm("Xóa phiếu thu/chi tiền mặt — bù trừ này? (Nếu là Bù trừ công nợ 2 chiều, hệ thống sẽ xóa luôn phiếu đối ứng bên KH/NCC còn lại)")) return;
       const res = await api(`/api/ledger/manual-payment/${id}`, { method: "DELETE" });
       toast(res.deleted_mirror ? "🔄 Đã xóa phiếu bù trừ ở cả 2 bên KH & NCC!" : "Đã xóa phiếu thu/chi bổ sung.");
+      await refreshAll();
+    }
+
+    async function unassignBankFromLedger(txId, txNo) {
+      if (!confirm(`Gỡ giao dịch NH "${txNo || txId}" khỏi công nợ này?\n(Lưu ý: dòng sao kê vẫn giữ nguyên ở Tab 3. Ngân Hàng để bạn gán lại bất cứ lúc nào.)`)) return;
+      await api("/api/bank/unassign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bank_tx_id: txId }),
+      });
+      toast(`Đã gỡ giao dịch ${txNo || txId} khỏi công nợ`);
+      await refreshAll();
+    }
+
+    async function moveBankLedgerTarget(txId, target, txNo) {
+      const lbl = target === "supplier" ? "Công nợ Nhà cung cấp" : "Công nợ Khách hàng";
+      if (!confirm(`Chuyển giao dịch NH "${txNo || txId}" sang ${lbl}?`)) return;
+      await api("/api/bank/ledger-target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bank_tx_id: txId, ledger_target: target }),
+      });
+      toast(`Đã chuyển ${txNo || txId} sang ${lbl}!`);
       await refreshAll();
     }
 

@@ -386,6 +386,7 @@ def init_db():
                 tx_category TEXT NOT NULL DEFAULT 'sale_inflow',
                 customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
                 explicit_invoice_ref TEXT DEFAULT '',
+                ledger_target TEXT DEFAULT '',
                 note TEXT DEFAULT '',
                 source_file TEXT DEFAULT '',
                 import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE CASCADE,
@@ -585,6 +586,8 @@ def init_db():
             conn.execute("ALTER TABLE bank_transactions ADD COLUMN explicit_invoice_ref TEXT DEFAULT ''")
         if "ledger_status" not in bank_cols:
             conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'posted'")
+        if "ledger_target" not in bank_cols:
+            conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_target TEXT DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_batch ON bank_transactions(import_batch_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_lstatus ON bank_transactions(ledger_status)")
 

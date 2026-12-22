@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-22-v61"
+APP_VERSION = "2026-12-22-v62"
 
 from db import (
     BASE_DIR,
@@ -675,6 +675,42 @@ class AppHandler(BaseHTTPRequestHandler):
                 with get_conn() as conn:
                     resolved = resolve_bank_customers(conn)
                 return self._send_json({"resolved": resolved})
+
+            if path == "/api/bank/unassign":
+                body = self._read_json_body()
+                tx_id = int(body["bank_tx_id"])
+                with get_conn() as conn:
+                    tx = conn.execute("SELECT id, tx_no, customer_id, ledger_target FROM bank_transactions WHERE id = ?", (tx_id,)).fetchone()
+                    if not tx:
+                        return self._send_json({"error": "Không tìm thấy giao dịch ngân hàng"}, status=404)
+                    conn.execute("UPDATE bank_transactions SET customer_id = NULL, ledger_target = '' WHERE id = ?", (tx_id,))
+                    log_action(
+                        conn, "bank_unassign",
+                        f"Gỡ gán GD NH {tx['tx_no']} khỏi công nợ",
+                        f"Bỏ gán customer_id={tx['customer_id']} (vẫn giữ nguyên sao kê NH)",
+                        "none", {},
+                    )
+                return self._send_json({"ok": True, "bank_tx_id": tx_id})
+
+            if path == "/api/bank/ledger-target":
+                body = self._read_json_body()
+                tx_id = int(body["bank_tx_id"])
+                target = str(body.get("ledger_target") or "").strip().lower()
+                if target not in ("", "customer", "supplier"):
+                    return self._send_json({"error": "ledger_target không hợp lệ"}, status=400)
+                with get_conn() as conn:
+                    tx = conn.execute("SELECT id, tx_no FROM bank_transactions WHERE id = ?", (tx_id,)).fetchone()
+                    if not tx:
+                        return self._send_json({"error": "Không tìm thấy giao dịch ngân hàng"}, status=404)
+                    conn.execute("UPDATE bank_transactions SET ledger_target = ? WHERE id = ?", (target, tx_id))
+                    lbl = "Công nợ NCC" if target == "supplier" else ("Công nợ KH" if target == "customer" else "Tự động")
+                    log_action(
+                        conn, "bank_ledger_target",
+                        f"Chuyển GD NH {tx['tx_no']} sang {lbl}",
+                        f"Đặt ledger_target='{target}'",
+                        "none", {},
+                    )
+                return self._send_json({"ok": True, "bank_tx_id": tx_id, "ledger_target": target})
 
             if path == "/api/customers/update":
                 body = self._read_json_body()

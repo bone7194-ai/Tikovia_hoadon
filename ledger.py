@@ -267,6 +267,7 @@ def get_customer_ledger_summary(
         }
 
         # 3) Bank transactions aggregated by customer_id (bulk, preserving b.customer_id OR i.customer_id)
+        opp_target_lbl = "customer" if dir_val == "purchase" else "supplier"
         bank_by_cid = {
             r["cid"]: (r["cnt"], r["total"])
             for r in conn.execute(
@@ -278,6 +279,7 @@ def get_customer_ledger_summary(
                     WHERE b.tx_category = ?
                       AND b.{amt_col} > 0
                       AND b.customer_id IS NOT NULL
+                      AND COALESCE(b.ledger_target, '') != ?
                       {status_sql_b}
                       {y_sql_bank}
                     UNION
@@ -288,17 +290,19 @@ def get_customer_ledger_summary(
                     WHERE b.tx_category = ?
                       AND b.{amt_col} > 0
                       AND i.customer_id IS NOT NULL
+                      AND COALESCE(b.ledger_target, '') != ?
                       {status_sql_b}
                       {y_sql_bank}
                 ) u
                 GROUP BY cid
                 """,
-                [tx_cat, *yp_bank, dir_val, tx_cat, *yp_bank],
+                [tx_cat, opp_target_lbl, *yp_bank, dir_val, tx_cat, opp_target_lbl, *yp_bank],
             ).fetchall()
         }
 
         # 4) Opposite-direction unmatched bank refunds aggregated by customer_id (bulk)
-        # Always include refund-worded unmatched inflows on AP (purchase) even if party also has sales invoices.
+        # Always include refund-worded OR explicitly routed ('supplier'/'customer') unmatched inflows/outflows.
+        my_target_lbl = "supplier" if dir_val == "purchase" else "customer"
         opp_bank_by_cid = {
             r["customer_id"]: (r["cnt"], r["total"])
             for r in conn.execute(
@@ -308,6 +312,7 @@ def get_customer_ledger_summary(
                 WHERE b.tx_category = ?
                   AND b.{opp_col} > 0
                   AND b.customer_id IS NOT NULL
+                  AND COALESCE(b.ledger_target, '') != ?
                   AND NOT EXISTS (
                       SELECT 1 FROM reconciliations r
                       JOIN invoices i ON i.id = r.invoice_id
@@ -317,7 +322,7 @@ def get_customer_ledger_summary(
                   {y_sql_bank}
                 GROUP BY b.customer_id
                 """,
-                [opp_cat, opp_dir, *yp_bank],
+                [opp_cat, opp_target_lbl, opp_dir, *yp_bank],
             ).fetchall()
         }
         refund_only_opp_by_cid: dict[int, tuple[int, int]] = {}
@@ -331,11 +336,34 @@ def get_customer_ledger_summary(
                     WHERE b.tx_category = 'sale_inflow'
                       AND b.credit_amount > 0
                       AND b.customer_id IS NOT NULL
-                      AND {_refund_sql('b.')}
+                      AND (COALESCE(b.ledger_target, '') = 'supplier' OR (COALESCE(b.ledger_target, '') != 'customer' AND {_refund_sql('b.')}))
                       AND NOT EXISTS (
                           SELECT 1 FROM reconciliations r
                           JOIN invoices i ON i.id = r.invoice_id
                           WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = 'sale'
+                      )
+                      {status_sql_b}
+                      {y_sql_bank}
+                    GROUP BY b.customer_id
+                    """,
+                    [*yp_bank],
+                ).fetchall()
+            }
+        else:
+            refund_only_opp_by_cid = {
+                r["customer_id"]: (r["cnt"], r["total"])
+                for r in conn.execute(
+                    f"""
+                    SELECT b.customer_id, COUNT(*) AS cnt, COALESCE(SUM(b.debit_amount), 0) AS total
+                    FROM bank_transactions b
+                    WHERE b.tx_category = 'debit_expense'
+                      AND b.debit_amount > 0
+                      AND b.customer_id IS NOT NULL
+                      AND COALESCE(b.ledger_target, '') = 'customer'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM reconciliations r
+                          JOIN invoices i ON i.id = r.invoice_id
+                          WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = 'purchase'
                       )
                       {status_sql_b}
                       {y_sql_bank}
@@ -540,6 +568,7 @@ def get_customer_ledger_detail(
             [customer_id, customer_id, dir_val, *yp_inv_i],
         ).fetchall()
 
+        opp_target_lbl = "customer" if dir_val == "purchase" else "supplier"
         bank_txs = conn.execute(
             f"""
             SELECT DISTINCT b.*,
@@ -560,12 +589,13 @@ def get_customer_ledger_detail(
             WHERE b.tx_category = ?
               AND b.{amt_col} > 0
               AND (b.customer_id = ? OR i.customer_id = ?)
+              AND COALESCE(b.ledger_target, '') != ?
               {status_sql_b}
               {y_sql_bank}
             GROUP BY b.id
             ORDER BY b.tx_datetime ASC
             """,
-            [dir_val, customer_id, tx_cat, customer_id, customer_id, *yp_bank],
+            [dir_val, customer_id, tx_cat, customer_id, customer_id, opp_target_lbl, *yp_bank],
         ).fetchall()
 
         opp_dir = "sale" if dir_val == "purchase" else "purchase"
@@ -593,6 +623,7 @@ def get_customer_ledger_detail(
                 WHERE b.tx_category = ?
                   AND b.{opp_col} > 0
                   AND b.customer_id = ?
+                  AND COALESCE(b.ledger_target, '') != ?
                   AND NOT EXISTS (
                       SELECT 1 FROM reconciliations r
                       JOIN invoices i ON i.id = r.invoice_id
@@ -602,7 +633,7 @@ def get_customer_ledger_detail(
                   {y_sql_bank}
                 ORDER BY b.tx_datetime ASC
                 """,
-                [opp_cat, customer_id, opp_dir, *yp_bank],
+                [opp_cat, customer_id, opp_target_lbl, opp_dir, *yp_bank],
             ).fetchall()
         elif dir_val == "purchase":
             opp_bank_txs = conn.execute(
@@ -612,11 +643,31 @@ def get_customer_ledger_detail(
                 WHERE b.tx_category = 'sale_inflow'
                   AND b.credit_amount > 0
                   AND b.customer_id = ?
-                  AND {_refund_sql('b.')}
+                  AND (COALESCE(b.ledger_target, '') = 'supplier' OR (COALESCE(b.ledger_target, '') != 'customer' AND {_refund_sql('b.')}))
                   AND NOT EXISTS (
                       SELECT 1 FROM reconciliations r
                       JOIN invoices i ON i.id = r.invoice_id
                       WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = 'sale'
+                  )
+                  {status_sql_b}
+                  {y_sql_bank}
+                ORDER BY b.tx_datetime ASC
+                """,
+                [customer_id, *yp_bank],
+            ).fetchall()
+        else:
+            opp_bank_txs = conn.execute(
+                f"""
+                SELECT b.*
+                FROM bank_transactions b
+                WHERE b.tx_category = 'debit_expense'
+                  AND b.debit_amount > 0
+                  AND b.customer_id = ?
+                  AND COALESCE(b.ledger_target, '') = 'customer'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM reconciliations r
+                      JOIN invoices i ON i.id = r.invoice_id
+                      WHERE r.bank_tx_id = b.id AND COALESCE(i.direction, 'sale') = 'purchase'
                   )
                   {status_sql_b}
                   {y_sql_bank}
