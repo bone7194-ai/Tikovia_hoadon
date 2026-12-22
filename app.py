@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-22-v57"
+APP_VERSION = "2026-12-22-v58"
 
 from db import (
     BASE_DIR,

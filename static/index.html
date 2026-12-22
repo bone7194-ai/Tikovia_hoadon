@@ -881,7 +881,7 @@
           </div>
         </div>
         <div class="table-wrap" style="max-height:72vh;">
-          <table style="min-width:1320px;">
+          <table style="min-width:1200px;">
             <thead>
               <tr>
                 <th class="stt">STT</th>
@@ -890,11 +890,11 @@
                 <th class="num th-sort" onclick="toggleBankSort('credit_amount', this)">Phát sinh Có (Vào) <span class="sort-arrow">⇅</span></th>
                 <th class="num th-sort" onclick="toggleBankSort('debit_amount', this)">Phát sinh Nợ (Chi) <span class="sort-arrow">⇅</span></th>
                 <th class="th-sort" onclick="toggleBankSort('sender', this)">Người chuyển / Đơn vị nhận <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-allbank-sender" title="Lọc kiểu Excel (tích chọn nhiều tên)" onclick="openExcelFilter(event, 'allbank', 'sender')">▾</button></th>
+                <th style="min-width:190px;">Nội dung chuyển khoản</th>
                 <th>Tài khoản / NH <button type="button" class="xl-flt-btn" id="xlb-allbank-bank" title="Lọc theo ngân hàng" onclick="openExcelFilter(event, 'allbank', 'bank')">▾</button></th>
                 <th class="th-sort" onclick="toggleBankSort('canonical_name', this)">KH / NCC đang gán <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-allbank-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH/NCC)" onclick="openExcelFilter(event, 'allbank', 'canonical_name')">▾</button></th>
                 <th>HĐ đang khớp</th>
                 <th>Phân loại &amp; Ghi chú <button type="button" class="xl-flt-btn" id="xlb-allbank-tx_category" title="Lọc theo phân loại" onclick="openExcelFilter(event, 'allbank', 'tx_category')">▾</button></th>
-                <th>Nội dung chuyển khoản</th>
                 <th>Thao tác</th>
               </tr>
               <tr class="col-filter-row">
@@ -904,11 +904,11 @@
                 <th><input type="text" id="cf-bank-cred" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('allbank', renderAllBank)" title="Gõ số (VD: 550000), hoặc >1000000, <5000000, hoặc 1000000-5000000" /></th>
                 <th><input type="text" id="cf-bank-deb" placeholder=">1tr hoặc số..." oninput="resetPageAndRender('allbank', renderAllBank)" title="Gõ số (VD: 550000), hoặc >1000000, <5000000, hoặc 1000000-5000000" /></th>
                 <th><input type="text" id="cf-bank-sender" placeholder="Tên người chuyển/nhận..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
+                <th><input type="text" id="cf-bank-details" placeholder="Nội dung CK..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
                 <th><input type="text" id="cf-bank-acc" placeholder="Số TK / MB / VCB..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
                 <th><input type="text" id="cf-bank-party" placeholder="Tên KH/NCC gán..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
                 <th><input type="text" id="cf-bank-inv" placeholder="Số HĐ..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
                 <th><input type="text" id="cf-bank-note" placeholder="Ghi chú..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
-                <th><input type="text" id="cf-bank-details" placeholder="Nội dung CK..." oninput="resetPageAndRender('allbank', renderAllBank)" /></th>
                 <th></th>
               </tr>
             </thead>
@@ -3821,6 +3821,7 @@
             <strong>${esc(sender)}</strong>
             ${b.raw_counterparty && b.raw_counterparty !== sender ? `<div class="muted">Gốc: ${esc(b.raw_counterparty)}</div>` : ""}
           </td>
+          <td class="details-cell" style="min-width:190px; max-width:280px; white-space:normal; word-break:break-word; font-size:12px;">${esc(b.details)}</td>
           <td><div>${esc(b.counterparty_account)}</div><div class="muted">${esc(b.counterparty_bank)}</div></td>
           <td>
             ${b.canonical_name
@@ -3832,7 +3833,6 @@
             ${catBadge[b.tx_category] || esc(b.tx_category)}
             ${b.note ? `<div style="margin-top:3px;font-size:11.5px;color:#0369a1;">📝 ${esc(b.note)}</div>` : ""}
           </td>
-          <td class="details-cell">${esc(b.details)}</td>
           <td style="white-space:nowrap;">
             ${!b.matched_invoices ? `<button class="btn btn-sm btn-primary" onclick="openMatchModal(${b.id})">${isDeb ? "Ghép HĐ NCC" : "Ghép HĐ"}</button>` : ""}
             <button class="btn btn-sm" onclick="openBankAliasModal(${b.id})">${b.canonical_name ? "Đổi gán" : "Gán KH/NCC"}</button>
