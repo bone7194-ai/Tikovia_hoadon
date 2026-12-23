@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Phần Mềm Nội Bộ — Đối Chiếu Hóa Đơn & Công Nợ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #f4f6fb;
@@ -29,12 +32,22 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
-      background: var(--bg);
+      font-family: "Plus Jakarta Sans", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: radial-gradient(circle at top left, #eef2ff 0%, #f4f6fb 38%, #f8fafc 100%);
       color: var(--text);
       font-size: 13.5px;
-      line-height: 1.48;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+    }
+    input[type="checkbox"] { accent-color: var(--primary); cursor: pointer; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: #f1f5f9;
+      color: #334155;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      border: 1px solid #e2e8f0;
     }
     ::-webkit-scrollbar { width: 9px; height: 9px; }
     ::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 6px; }
@@ -111,7 +124,7 @@
       margin-bottom: 16px;
     }
     .kpi {
-      background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+      background: linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
       border: 1px solid #e2e8f0;
       border-radius: 14px;
       padding: 16px 18px;
@@ -121,10 +134,10 @@
       transition: transform 0.16s ease, box-shadow 0.16s ease;
     }
     .kpi:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
-    .kpi.danger { border-top-color: #dc2626; }
-    .kpi.success { border-top-color: #059669; }
-    .kpi.warn { border-top-color: #d97706; }
-    .kpi.cyan { border-top-color: #0891b2; }
+    .kpi.danger { border-top-color: #dc2626; background: linear-gradient(180deg, #ffffff 0%, #fff8f8 100%); }
+    .kpi.success { border-top-color: #059669; background: linear-gradient(180deg, #ffffff 0%, #f4fbf8 100%); }
+    .kpi.warn { border-top-color: #d97706; background: linear-gradient(180deg, #ffffff 0%, #fffcf3 100%); }
+    .kpi.cyan { border-top-color: #0891b2; background: linear-gradient(180deg, #ffffff 0%, #f3fbfe 100%); }
     .kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
     .kpi-value { font-size: 22px; font-weight: 800; margin: 5px 0 3px; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
     .kpi-sub { font-size: 12px; color: var(--muted); }
@@ -174,15 +187,16 @@
       color: #fff;
     }
 
+    @keyframes panelFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
     .panel { display: none; }
-    .panel.active { display: block; }
+    .panel.active { display: block; animation: panelFade 0.16s ease-out; }
 
     .card {
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px;
-      box-shadow: var(--shadow);
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
       margin-bottom: 16px;
     }
     .card-title {
