@@ -843,15 +843,20 @@ def _export_party_all_excel_bytes(
             c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             c.border = CELL_BORDER
 
-    ws2["H5"] = "Phát sinh"
-    ws2["J5"] = "Số dư"
+    ws2["H5"] = "SỐ DƯ ĐẦU KỲ"
+    ws2["J5"] = "PHÁT SINH"
+    ws2["L5"] = "SỐ DƯ CUỐI KỲ"
     ws2.merge_cells("H5:I5")
     ws2.merge_cells("J5:K5")
-    for ci in range(8, 12):
+    ws2.merge_cells("L5:M5")
+    for ci in range(8, 14):
         c = ws2.cell(5, ci)
         c.alignment = Alignment(horizontal="center", vertical="center")
         c.border = CELL_BORDER
         if ci in (8, 9):
+            c.fill = OPENING_GRP_FILL
+            c.font = OPENING_GRP_FONT
+        elif ci in (10, 11):
             c.fill = ACTIVITY_GRP_FILL
             c.font = ACTIVITY_GRP_FONT
         else:
@@ -860,9 +865,17 @@ def _export_party_all_excel_bytes(
     ws2.row_dimensions[5].height = 24
 
     right_headers_2 = (
-        ["Nợ \n(Đã chi NH/TM)", "Có \n(Phải trả HĐ)", "Nợ \n(Ứng trước NCC)", "Có \n(Phải trả NCC)"]
+        [
+            "Nợ \n(Ứng trước NCC)", "Có \n(Phải trả NCC)",
+            "Nợ \n(Đã chi NH/TM)", "Có \n(Phải trả HĐ)",
+            "Nợ \n(Ứng trước NCC)", "Có \n(Phải trả NCC)",
+        ]
         if is_pur
-        else ["Nợ \n(Phải thu)", "Có \n(Đã thu NH/TM)", "Nợ \n(Phải thu)", "Có \n(KH ứng trước)"]
+        else [
+            "Nợ \n(Phải thu)", "Có \n(KH ứng trước)",
+            "Nợ \n(Phải thu)", "Có \n(Đã thu NH/TM)",
+            "Nợ \n(Phải thu)", "Có \n(KH ứng trước)",
+        ]
     )
     for offset, txt in enumerate(right_headers_2):
         ci = 8 + offset
@@ -872,7 +885,7 @@ def _export_party_all_excel_bytes(
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         c.border = CELL_BORDER
     ws2.row_dimensions[6].height = 32
-    ws2.auto_filter.ref = "A6:K6"
+    ws2.auto_filter.ref = "A6:M6"
 
     SUBTOTAL_FILL = PatternFill(start_color="E0E7FF", end_color="E0E7FF", fill_type="solid")
     SUBTOTAL_BORDER = Border(
@@ -950,40 +963,68 @@ def _export_party_all_excel_bytes(
             last_run_bal = run_bal
             bal_owe = run_bal if run_bal > 0 else 0
             bal_adv = abs(run_bal) if run_bal < 0 else 0
-            ev_deb = 0 if ev["kind"] == "opening" else (ev.get("debit") or 0)
-            ev_crd = 0 if ev["kind"] == "opening" else (ev.get("credit") or 0)
-            if is_pur:
-                # TK 331: H=Nợ (Đã chi), I=Có (Phải trả HĐ), J=Nợ (Ứng trước NCC), K=Có (Phải trả NCC)
+            is_opening = ev["kind"] == "opening"
+            ev_deb = 0 if is_opening else (ev.get("debit") or 0)
+            ev_crd = 0 if is_opening else (ev.get("credit") or 0)
+            if is_opening:
+                # Chỉ điền 2 cột SỐ DƯ ĐẦU KỲ (H, I); để trống Phát sinh (J, K) và Số dư cuối kỳ (L, M)
+                op_col_h = (bal_adv if is_pur else bal_owe) or None
+                op_col_i = (bal_owe if is_pur else bal_adv) or None
                 vals2 = [
                     s["canonical_name"], s["tax_code"], _fmt_date_vn(ev["date"]), kind_lbl, ev["ref"],
                     desc_txt, items_txt,
-                    ev_crd, ev_deb, bal_adv, bal_owe,
+                    op_col_h, op_col_i,
+                    None, None,
+                    None, None,
+                ]
+            elif is_pur:
+                # TK 331: H,I=Đầu kỳ, J=Nợ (Đã chi), K=Có (Phải trả HĐ), L=Nợ (Ứng trước NCC), M=Có (Phải trả NCC)
+                vals2 = [
+                    s["canonical_name"], s["tax_code"], _fmt_date_vn(ev["date"]), kind_lbl, ev["ref"],
+                    desc_txt, items_txt,
+                    None, None,
+                    ev_crd, ev_deb,
+                    bal_adv, bal_owe,
                 ]
             else:
-                # TK 131: H=Nợ (Phải thu), I=Có (Đã thu), J=Nợ (Phải thu), K=Có (KH ứng trước)
+                # TK 131: H,I=Đầu kỳ, J=Nợ (Phải thu), K=Có (Đã thu), L=Nợ (Phải thu), M=Có (KH ứng trước)
                 vals2 = [
                     s["canonical_name"], s["tax_code"], _fmt_date_vn(ev["date"]), kind_lbl, ev["ref"],
                     desc_txt, items_txt,
-                    ev_deb, ev_crd, bal_owe, bal_adv,
+                    None, None,
+                    ev_deb, ev_crd,
+                    bal_owe, bal_adv,
                 ]
             for ci, v in enumerate(vals2, start=1):
                 cell = ws2.cell(r2, ci, v)
                 cell.border = CELL_BORDER
                 cell.fill = ev_fill
                 cell.font = DATA_FONT
-                if ci in (8, 9, 10, 11):
+                if ci in (8, 9, 10, 11, 12, 13):
                     cell.number_format = "#,##0"
                     cell.alignment = Alignment(horizontal="right", vertical="center")
-                    if is_pur:
-                        if ci == 10 and bal_adv > 0:
-                            cell.font = ADV_FONT
-                        elif ci == 11 and bal_owe > 0:
-                            cell.font = DEBT_FONT
+                    if is_opening:
+                        if is_pur:
+                            if ci == 8 and bal_adv > 0:
+                                cell.font = ADV_FONT
+                            elif ci == 9 and bal_owe > 0:
+                                cell.font = DEBT_FONT
+                        else:
+                            if ci == 8 and bal_owe > 0:
+                                cell.font = DEBT_FONT
+                            elif ci == 9 and bal_adv > 0:
+                                cell.font = ADV_FONT
                     else:
-                        if ci == 10 and bal_owe > 0:
-                            cell.font = DEBT_FONT
-                        elif ci == 11 and bal_adv > 0:
-                            cell.font = ADV_FONT
+                        if is_pur:
+                            if ci == 12 and bal_adv > 0:
+                                cell.font = ADV_FONT
+                            elif ci == 13 and bal_owe > 0:
+                                cell.font = DEBT_FONT
+                        else:
+                            if ci == 12 and bal_owe > 0:
+                                cell.font = DEBT_FONT
+                            elif ci == 13 and bal_adv > 0:
+                                cell.font = ADV_FONT
                 elif ci in (3, 4):
                     cell.alignment = Alignment(horizontal="center", vertical="center")
                 else:
@@ -1001,6 +1042,9 @@ def _export_party_all_excel_bytes(
         cust_end_r = r2 - 1
         end_owe = last_run_bal if last_run_bal > 0 else 0
         end_adv = abs(last_run_bal) if last_run_bal < 0 else 0
+        open_bal_val = int(s.get("opening_balance") or 0)
+        open_owe = open_bal_val if open_bal_val > 0 else 0
+        open_adv = abs(open_bal_val) if open_bal_val < 0 else 0
         sub_vals = [
             s["canonical_name"],
             s["tax_code"],
@@ -1011,6 +1055,8 @@ def _export_party_all_excel_bytes(
             "",
             f"=SUM(H{cust_start_r}:H{cust_end_r})",
             f"=SUM(I{cust_start_r}:I{cust_end_r})",
+            f"=SUM(J{cust_start_r}:J{cust_end_r})",
+            f"=SUM(K{cust_start_r}:K{cust_end_r})",
             end_adv if is_pur else end_owe,
             end_owe if is_pur else end_adv,
         ]
@@ -1019,18 +1065,26 @@ def _export_party_all_excel_bytes(
             c.fill = SUBTOTAL_FILL
             c.border = SUBTOTAL_BORDER
             c.font = TOTAL_FONT
-            if ci in (8, 9, 10, 11):
+            if ci in (8, 9, 10, 11, 12, 13):
                 c.number_format = "#,##0"
                 c.alignment = Alignment(horizontal="right", vertical="center")
                 if is_pur:
-                    if ci == 10 and end_adv > 0:
+                    if ci == 8 and open_adv > 0:
                         c.font = ADV_FONT
-                    elif ci == 11 and end_owe > 0:
+                    elif ci == 9 and open_owe > 0:
+                        c.font = DEBT_FONT
+                    elif ci == 12 and end_adv > 0:
+                        c.font = ADV_FONT
+                    elif ci == 13 and end_owe > 0:
                         c.font = DEBT_FONT
                 else:
-                    if ci == 10 and end_owe > 0:
+                    if ci == 8 and open_owe > 0:
                         c.font = DEBT_FONT
-                    elif ci == 11 and end_adv > 0:
+                    elif ci == 9 and open_adv > 0:
+                        c.font = ADV_FONT
+                    elif ci == 12 and end_owe > 0:
+                        c.font = DEBT_FONT
+                    elif ci == 13 and end_adv > 0:
                         c.font = ADV_FONT
             elif ci in (3, 4):
                 c.alignment = Alignment(horizontal="center", vertical="center")
@@ -1039,9 +1093,9 @@ def _export_party_all_excel_bytes(
         ws2.row_dimensions[r2].height = 25
         r2 += 1
 
-    ws2.auto_filter.ref = f"A6:K{max(6, r2 - 1)}"
+    ws2.auto_filter.ref = f"A6:M{max(6, r2 - 1)}"
 
-    col_widths_2 = {1: 36, 2: 15, 3: 13, 4: 14, 5: 19, 6: 38, 7: 50, 8: 16, 9: 18, 10: 16, 11: 19}
+    col_widths_2 = {1: 36, 2: 15, 3: 13, 4: 14, 5: 19, 6: 38, 7: 50, 8: 16, 9: 18, 10: 16, 11: 18, 12: 16, 13: 19}
     for ci, w in col_widths_2.items():
         ws2.column_dimensions[get_column_letter(ci)].width = w
 
