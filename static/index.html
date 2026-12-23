@@ -307,15 +307,29 @@
       right: 0;
       top: 0;
       bottom: 0;
-      width: 6px;
+      width: 8px;
       cursor: col-resize;
       z-index: 5;
-      background: transparent;
-      transition: background 0.12s;
+      border-right: 2px solid transparent;
+      transition: border-color 0.12s, background 0.12s;
     }
     th .col-resizer:hover, th .col-resizer.resizing {
-      background: #3b82f6;
-      opacity: 0.65;
+      border-right-color: #2563eb;
+      background: rgba(37, 99, 235, 0.12);
+    }
+    #btn-exit-table-expand {
+      display: none;
+      position: fixed;
+      top: 20px;
+      right: 26px;
+      z-index: 9700;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+      border: 2px solid #fff;
+      padding: 7px 14px;
+      font-size: 13px;
+    }
+    #btn-exit-table-expand.show {
+      display: inline-flex;
     }
     td {
       padding: 8px 10px;
@@ -5820,8 +5834,26 @@
       await refreshAll();
     }
 
+    function exitExpandedTable() {
+      document.querySelectorAll(".table-wrap.table-expanded").forEach((wrap) => {
+        wrap.classList.remove("table-expanded");
+        const btn = wrap.nextElementSibling?.querySelector("button");
+        if (btn) btn.textContent = "⤢ Mở rộng toàn màn hình";
+      });
+      document.getElementById("btn-exit-table-expand")?.classList.remove("show");
+    }
+
     function initResizableTables() {
-      document.querySelectorAll(".table-wrap").forEach((wrap, idx) => {
+      if (!document.getElementById("btn-exit-table-expand")) {
+        const floatBtn = document.createElement("button");
+        floatBtn.id = "btn-exit-table-expand";
+        floatBtn.type = "button";
+        floatBtn.className = "btn btn-danger";
+        floatBtn.textContent = "⤡ Thu gọn bảng (Esc)";
+        floatBtn.addEventListener("click", exitExpandedTable);
+        document.body.appendChild(floatBtn);
+      }
+      document.querySelectorAll(".table-wrap").forEach((wrap) => {
         if (wrap.dataset.resizeInit) return;
         wrap.dataset.resizeInit = "1";
         const tbl = wrap.querySelector("table");
@@ -5831,7 +5863,7 @@
         const bar = document.createElement("div");
         bar.className = "table-resize-bar";
         bar.innerHTML = `
-          <span class="muted">↔ Kéo vách cột tiêu đề để chỉnh độ rộng</span>
+          <span class="muted">↔ Kéo vách phải cột tiêu đề để chỉnh độ rộng (nhấn đúp để đặt lại)</span>
           <span class="table-resize-grip" title="Nhấn giữ và kéo lên/xuống để chỉnh chiều cao bảng">⇕ Kéo lên / xuống để chỉnh chiều cao bảng</span>
           <button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px;">⤢ Mở rộng toàn màn hình</button>
         `;
@@ -5845,7 +5877,7 @@
           wrap.style.maxHeight = "none";
           wrap.style.height = startH + "px";
           const onMove = (ev) => {
-            const newH = Math.max(180, Math.min(window.innerHeight * 1.4, startH + (ev.clientY - startY)));
+            const newH = Math.max(180, Math.min(window.innerHeight * 1.6, startH + (ev.clientY - startY)));
             wrap.style.height = newH + "px";
           };
           const onUp = () => {
@@ -5858,15 +5890,21 @@
 
         const expBtn = bar.querySelector("button");
         const toggleExpand = () => {
-          const isExp = wrap.classList.toggle("table-expanded");
-          expBtn.textContent = isExp ? "⤡ Thu gọn bảng" : "⤢ Mở rộng toàn màn hình";
+          const isAlready = wrap.classList.contains("table-expanded");
+          exitExpandedTable();
+          if (!isAlready) {
+            wrap.classList.add("table-expanded");
+            expBtn.textContent = "⤡ Thu gọn bảng";
+            document.getElementById("btn-exit-table-expand")?.classList.add("show");
+          }
         };
         expBtn.addEventListener("click", toggleExpand);
 
-        // 2) Add Excel-style horizontal column width resizers to header row 1
+        // 2) Add Excel-style horizontal column width resizers to header row 1 (using fixed layout on drag)
         const hdrRow = tbl.querySelector("thead tr:first-child");
         if (hdrRow) {
-          Array.from(hdrRow.children).forEach((th) => {
+          const ths = Array.from(hdrRow.children);
+          ths.forEach((th) => {
             if (th.querySelector(".col-resizer")) return;
             const handle = document.createElement("div");
             handle.className = "col-resizer";
@@ -5875,19 +5913,40 @@
             handle.addEventListener("click", (e) => e.stopPropagation());
             handle.addEventListener("dblclick", (e) => {
               e.stopPropagation();
-              th.style.width = "";
-              th.style.minWidth = "";
+              tbl.style.tableLayout = "";
+              tbl.style.width = "";
+              ths.forEach((h) => {
+                h.style.width = "";
+                h.style.minWidth = "";
+                h.style.maxWidth = "";
+              });
             });
             handle.addEventListener("mousedown", (e) => {
               e.preventDefault();
               e.stopPropagation();
               handle.classList.add("resizing");
+              // Lock all columns to their current rendered pixel widths so resizing one never squashes others
+              if (tbl.style.tableLayout !== "fixed") {
+                const widths = ths.map((h) => Math.max(48, Math.round(h.getBoundingClientRect().width)));
+                ths.forEach((h, i) => {
+                  h.style.width = widths[i] + "px";
+                  h.style.minWidth = widths[i] + "px";
+                  h.style.maxWidth = widths[i] + "px";
+                });
+                tbl.style.tableLayout = "fixed";
+                tbl.style.width = widths.reduce((a, b) => a + b, 0) + "px";
+              }
               const startX = e.clientX;
               const startW = th.getBoundingClientRect().width;
+              const startTblW = tbl.getBoundingClientRect().width;
               const onMove = (ev) => {
-                const newW = Math.max(48, startW + (ev.clientX - startX));
+                const dx = ev.clientX - startX;
+                const newW = Math.max(48, Math.round(startW + dx));
+                const actualDx = newW - startW;
                 th.style.width = newW + "px";
                 th.style.minWidth = newW + "px";
+                th.style.maxWidth = newW + "px";
+                tbl.style.width = Math.max(200, Math.round(startTblW + actualDx)) + "px";
               };
               const onUp = () => {
                 handle.classList.remove("resizing");
@@ -5903,13 +5962,7 @@
     }
 
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        document.querySelectorAll(".table-wrap.table-expanded").forEach((wrap) => {
-          wrap.classList.remove("table-expanded");
-          const btn = wrap.nextElementSibling?.querySelector("button");
-          if (btn) btn.textContent = "⤢ Mở rộng toàn màn hình";
-        });
-      }
+      if (e.key === "Escape") exitExpandedTable();
     });
 
     initResizableTables();
