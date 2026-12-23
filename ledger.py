@@ -477,7 +477,9 @@ def get_customer_ledger_summary(
                     continue
 
             raw_balance = opening_bal + total_inv + opp_bank_total - total_bank - total_man
-            effective_balance = opening_bal + total_inv + opp_bank_total - total_bank - total_man - rounding_diff
+            # Do NOT subtract rounding_diff from final debt balance: Summary must match Detail running balance exactly
+            # (Tổng HĐ - Đã thu/chi thực tế). Keep rounding_diff strictly as an informational column.
+            effective_balance = raw_balance
 
             results.append(
                 {
