@@ -627,7 +627,111 @@ def init_db():
             for i in range(0, len(bad_tx_ids), 500):
                 chunk = bad_tx_ids[i : i + 500]
                 ph = ",".join("?" for _ in chunk)
-                conn.execute(f"UPDATE bank_transactions SET counterparty_account = '' WHERE id IN ({ph})", chunk)
+                conn.execute(
+                    f"""
+                    UPDATE bank_transactions
+                    SET counterparty_account = '',
+                        customer_id = CASE
+                            WHEN NOT EXISTS (SELECT 1 FROM reconciliations r WHERE r.bank_tx_id = bank_transactions.id)
+                            THEN NULL
+                            ELSE customer_id
+                        END
+                    WHERE id IN ({ph})
+                    """,
+                    chunk,
+                )
+
+        # Repair any already-cleared unreconciled bank_transactions whose customer_id was wrongly assigned
+        # by the legacy date-as-bank-account bug (e.g. PHAN DINH GIAN / MAI THI THOA assigned to TRAN QUANG VU).
+        unrec_rows = conn.execute(
+            """
+            SELECT b.id, b.customer_id, b.extracted_sender, b.raw_counterparty, b.counterparty_account, b.details
+            FROM bank_transactions b
+            WHERE b.customer_id IS NOT NULL
+              AND COALESCE(b.ledger_target, '') = ''
+              AND NOT EXISTS (SELECT 1 FROM reconciliations r WHERE r.bank_tx_id = b.id)
+            """
+        ).fetchall()
+        if unrec_rows:
+            cust_names: dict[int, list[str]] = {}
+            for cid, cname_raw in conn.execute("SELECT id, canonical_name FROM customers").fetchall():
+                cname = str(cname_raw or "")
+                parts = [cname] + ([p.strip() for p in cname.split(" & ") if p.strip()] if " & " in cname else [])
+                cores = [core_business_name(p) for p in parts]
+                cust_names[cid] = [c for c in cores if c]
+            cust_aliases: dict[int, tuple[set[str], set[str], list[str]]] = {}
+            for cid, na_val, acc_val, kw_val in conn.execute(
+                "SELECT customer_id, normalized_alias, bank_account, keyword FROM customer_aliases"
+            ).fetchall():
+                na_set, acc_set, kw_list = cust_aliases.setdefault(cid, (set(), set(), []))
+                if na_val:
+                    na = na_val
+                    na_set.add(na)
+                    for pfx in ("VND TGTT ", "VND HKD HKD ", "VND HKD ", "VND "):
+                        if na.startswith(pfx):
+                            na_set.add(na[len(pfx):].strip())
+                if acc_val and is_valid_bank_account(acc_val):
+                    acc_set.add(acc_val.strip())
+                if kw_val:
+                    nk = normalize_text(kw_val)
+                    if nk:
+                        kw_list.append(nk)
+
+            reset_ids: list[int] = []
+            for br_id, cid, br_sender, br_raw_cp, br_acc, br_details in unrec_rows:
+                snd_raw = (br_sender or "").strip()
+                raw_cp = (br_raw_cp or "").strip()
+                if not snd_raw and not raw_cp:
+                    continue
+                acc = (br_acc or "").strip()
+                na_set, acc_set, kw_list = cust_aliases.get(cid, (set(), set(), []))
+                if acc and acc in acc_set:
+                    continue
+                nd_det = normalize_text(br_details or "")
+                if nd_det and any(kw in nd_det for kw in kw_list):
+                    continue
+                matched_own = False
+                for cand in (snd_raw, raw_cp):
+                    if not cand:
+                        continue
+                    nc = normalize_text(cand)
+                    if nc and nc in na_set:
+                        matched_own = True
+                        break
+                    sc = core_business_name(cand)
+                    if not sc:
+                        continue
+                    sc_cmp = sc.replace(" ", "")
+                    for cb in cust_names.get(cid, []):
+                        cb_cmp = cb.replace(" ", "")
+                        if (
+                            sc == cb
+                            or (len(sc_cmp) >= 8 and sc_cmp == cb_cmp)
+                            or (len(sc) >= 6 and len(cb) >= 6 and (sc in cb or cb in sc))
+                            or (len(sc_cmp) >= 10 and len(cb_cmp) >= 10 and (sc_cmp in cb_cmp or cb_cmp in sc_cmp))
+                        ):
+                            matched_own = True
+                            break
+                    if matched_own:
+                        break
+                if not matched_own and nd_det:
+                    padded_det = f" {nd_det} "
+                    for cb in cust_names.get(cid, []):
+                        if len(cb) >= 8 and f" {cb} " in padded_det:
+                            matched_own = True
+                            break
+                if not matched_own:
+                    reset_ids.append(br_id)
+
+            if reset_ids:
+                for i in range(0, len(reset_ids), 500):
+                    chunk = reset_ids[i : i + 500]
+                    ph = ",".join("?" for _ in chunk)
+                    conn.execute(f"UPDATE bank_transactions SET customer_id = NULL WHERE id IN ({ph})", chunk)
+            if reset_ids or bad_tx_ids:
+                conn.row_factory = sqlite3.Row
+                from reconciler import resolve_bank_customers
+                resolve_bank_customers(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_batch ON bank_transactions(import_batch_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_lstatus ON bank_transactions(ledger_status)")
 

@@ -3984,6 +3984,7 @@
             <div class="chip-row">
               <button class="btn btn-sm btn-primary" onclick="openMatchModal(${b.id})">${isPur ? "Ghép HĐ NCC" : "Ghép HĐ"}</button>
               <button class="btn btn-sm" onclick="openBankAliasModal(${b.id})">${isPur ? "Gán NCC" : "Gán KH"}</button>
+              ${b.canonical_name ? `<button class="btn btn-sm btn-danger" title="Gỡ gán khỏi công nợ (không xóa dòng sao kê)" onclick="unassignBankFromLedger(${b.id}, '${esc(b.tx_no)}')">✖ Gỡ gán</button>` : ""}
               ${!isPur && !isIgn && sender
                 ? `<button class="btn btn-sm btn-warn" title="Loại trừ tất cả giao dịch của người này (tự nộp tiền)" onclick="excludeSender('${esc(sender).replace(/'/g, "\\'")}')">🚫 Tự nộp</button>`
                 : ""
