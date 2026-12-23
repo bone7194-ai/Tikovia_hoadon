@@ -520,6 +520,14 @@ def parse_rows_with_explicit_mapping(
     inv_group_map: dict[tuple[str, str, str], dict[str, Any]] = {}
     inv_fallback_map: dict[tuple[str, str, str], dict[str, Any]] = {}
     bank_parsed: list[dict[str, Any]] = []
+    last_inv: dict[str, Any] | None = None
+
+    auto_inv_cols: dict[str, int | None] = {}
+    if doc_type in ("invoice", "invoice_sale", "invoice_purchase") and 0 <= header_row_idx < len(rows):
+        hdr_row = rows[header_row_idx]
+        prev_hdr = rows[header_row_idx - 1] if header_row_idx > 0 else []
+        enriched_hdr = _enrich_generic_headers(prev_hdr, hdr_row) if prev_hdr else hdr_row
+        auto_inv_cols = _build_inv_cols(enriched_hdr)
 
     for row in rows[header_row_idx + 1 :]:
         if not any(str(c).strip() for c in row):
@@ -531,12 +539,49 @@ def parse_rows_with_explicit_mapping(
                 return ""
             return str(row[idx]).strip()
 
+        def get_auto_inv_cell(key: str) -> str:
+            idx = col_map.get(key)
+            if idx is None:
+                idx = auto_inv_cols.get(key)
+            if idx is None or idx < 0 or idx >= len(row):
+                return ""
+            return str(row[idx]).strip()
+
         joined_norm = normalize_text(" ".join(str(c) for c in row))
         if doc_type in ("invoice", "invoice_sale", "invoice_purchase"):
             if "SO PHU CHI TIET" in joined_norm or "ACCOUNT STATEMENT" in joined_norm or "TONG CONG" in joined_norm[:20]:
                 continue
+
+            item_name = get_auto_inv_cell("item_name")
+            item_obj = None
+            if item_name and "TONG CONG" not in normalize_text(item_name):
+                it_amt = parse_vn_number(get_auto_inv_cell("item_amount"))
+                it_tax = parse_vn_number(get_auto_inv_cell("item_tax_amt"))
+                it_qty = parse_vn_float(get_auto_inv_cell("item_qty"))
+                it_price = parse_vn_float(get_auto_inv_cell("item_price"))
+                if it_amt == 0 and it_qty > 0 and it_price > 0:
+                    it_amt = int(round(it_qty * it_price))
+                item_obj = {
+                    "item_nature": get_auto_inv_cell("item_nature"),
+                    "item_name": item_name,
+                    "unit": get_auto_inv_cell("item_unit"),
+                    "quantity": it_qty,
+                    "unit_price": it_price,
+                    "tax_rate": format_tax_rate(get_auto_inv_cell("item_tax_rate")),
+                    "amount": it_amt,
+                    "tax_amount": it_tax,
+                    "total_amount": it_amt + it_tax,
+                }
+
             inv_no_raw = get_cell("invoice_no")
             if not inv_no_raw:
+                if (
+                    last_inv is not None
+                    and item_obj is not None
+                    and "TONG CONG" not in joined_norm
+                    and "NGUOI LAP BIEU" not in joined_norm
+                ):
+                    last_inv["items"].append(item_obj)
                 continue
             m_no = re.search(r"(\d+)\s*$", inv_no_raw)
             if not m_no:
@@ -576,6 +621,9 @@ def parse_rows_with_explicit_mapping(
                     existing_grp["discount_amount"] = discount_amt
                 if (not existing_grp["status"] or existing_grp["status"] == "Hóa đơn mới") and status_val:
                     existing_grp["status"] = status_val
+                if item_obj:
+                    existing_grp["items"].append(item_obj)
+                last_inv = existing_grp
             else:
                 rec_inv = {
                     "series": series,
@@ -593,11 +641,13 @@ def parse_rows_with_explicit_mapping(
                     "total_amount": total,
                     "status": status_val or "Hóa đơn mới",
                     "check_result": get_cell("check_res"),
+                    "items": [item_obj] if item_obj else [],
                 }
                 inv_group_map[gkey] = rec_inv
                 if name_key and fkey not in inv_fallback_map:
                     inv_fallback_map[fkey] = rec_inv
                 invoices_parsed.append(rec_inv)
+                last_inv = rec_inv
         elif doc_type == "bank":
             if "TONG PHAT SINH" in joined_norm or "SO DU CUOI KY" in joined_norm or "CHUNG TU NAY DUOC XUAT TU DONG" in joined_norm:
                 continue

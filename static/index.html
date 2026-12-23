@@ -2615,11 +2615,11 @@
       const totalDup = invDup + bankDup;
       const logHtml = totalDup > 0
         ? `<div style="padding:10px; background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
-            <div style="color:#b45309;">⚠️ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}) — Đã bỏ qua <strong>${invDup}</strong> HĐ &amp; <strong>${bankDup}</strong> GD NH trùng!</div>
-            <div style="margin-top:3px; color:#065f46;">✅ Đã nạp mới vào <strong>${targetLabel}</strong>: <strong>${d.invoices_inserted}</strong> HĐ và <strong>${d.bank_inserted}</strong> dòng NH.</div>
+            <div style="color:#b45309;">⚠️ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}) — Đã bỏ qua <strong>${invDup}</strong> HĐ &amp; <strong>${bankDup}</strong> GD NH trùng${d.items_inserted ? ` (đã bổ sung <strong>${d.items_inserted}</strong> dòng hàng hóa)` : ""}!</div>
+            <div style="margin-top:3px; color:#065f46;">✅ Đã nạp mới vào <strong>${targetLabel}</strong>: <strong>${d.invoices_inserted}</strong> HĐ${d.items_inserted ? ` (${d.items_inserted} dòng hàng hóa)` : ""} và <strong>${d.bank_inserted}</strong> dòng NH.</div>
           </div>`
         : `<div style="padding:8px; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
-            ✅ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}): Đã nạp mới vào <strong>${targetLabel}</strong> <strong>${d.invoices_inserted}</strong> hóa đơn và <strong>${d.bank_inserted}</strong> dòng NH.
+            ✅ <strong>${esc(file.name)}</strong> (Sheet: ${esc(selectedSheets.join(", "))}): Đã nạp mới vào <strong>${targetLabel}</strong> <strong>${d.invoices_inserted}</strong> hóa đơn${d.items_inserted ? ` (<strong>${d.items_inserted}</strong> dòng hàng hóa)` : ""} và <strong>${d.bank_inserted}</strong> dòng NH.
           </div>`;
       document.getElementById("import-log").innerHTML = logHtml + document.getElementById("import-log").innerHTML;
       toast(totalDup > 0 ? `Đã bỏ qua ${totalDup} dòng trùng, nạp mới ${d.invoices_inserted + d.bank_inserted} dòng vào ${targetLabel}!` : `Đã nhập dữ liệu vào ${targetLabel}!`);
@@ -3158,6 +3158,24 @@
       renderAllInvoices();
     }
 
+    function renderInvoiceItemsBoxHtml(items) {
+      if (!items || !items.length) return "";
+      const itemsRowsHtml = items.map(it => {
+        const qtyTxt = it.quantity ? `${Number(it.quantity).toLocaleString("vi-VN")} ${esc(it.unit || "")} × ${fmtMoney(Math.round(it.unit_price || 0))}` : "";
+        const taxTxt = it.tax_rate ? ` • VAT ${esc(it.tax_rate)}` : "";
+        const lineTot = (it.total_amount || it.amount) ? fmtMoney(it.total_amount || it.amount) : "";
+        return `<div style="display:flex; justify-content:space-between; gap:10px; padding:2px 0; border-bottom:1px dashed #e2e8f0; font-size:11.5px;">
+          <span>• <strong>${esc(it.item_name)}</strong>${qtyTxt || taxTxt ? ` <span class="muted">(${qtyTxt}${taxTxt})</span>` : ""}</span>
+          <span style="white-space:nowrap; font-weight:600; color:#0f172a;">${lineTot}</span>
+        </div>`;
+      }).join("");
+      return `
+        <div style="margin-top:5px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:5px 8px;">
+          <div style="font-size:11.5px; font-weight:700; color:#0369a1; margin-bottom:3px;">📦 Hàng hóa (${items.length} dòng):</div>
+          ${itemsRowsHtml}
+        </div>`;
+    }
+
     function renderAllInvoices() {
       const dirF = state.invoiceDirFilter || "sale";
       const lsF = document.getElementById("filter-inv-lstatus")?.value || "all";
@@ -3292,7 +3310,9 @@
             <strong>${esc(pName)}</strong>
             ${inv.party_tax ? `<div class="muted">MST: ${esc(inv.party_tax)}</div>` : ""}
             ${inv.canonical_name && inv.canonical_name !== pName ? `<div class="muted">Chuẩn: ${esc(inv.canonical_name)}</div>` : ""}
-            ${inv.item_count > 0 ? `<div class="muted" style="color:#0369a1; margin-top:2px;">📦 <strong>${inv.item_count} mặt hàng:</strong> ${esc((inv.items_summary || "").slice(0, 90))}${(inv.items_summary || "").length > 90 ? "…" : ""}</div>` : ""}
+            ${(inv.items && inv.items.length)
+              ? renderInvoiceItemsBoxHtml(inv.items)
+              : (inv.item_count > 0 ? `<div class="muted" style="color:#0369a1; margin-top:2px;">📦 <strong>${inv.item_count} mặt hàng:</strong> ${esc((inv.items_summary || "").slice(0, 90))}${(inv.items_summary || "").length > 90 ? "…" : ""}</div>` : "")}
           </td>
           <td class="num">
             <div>${fmtMoney(inv.amount_before_tax || 0)}</div>

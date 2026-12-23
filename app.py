@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-23-v68"
+APP_VERSION = "2026-12-23-v69"
 
 from db import (
     BASE_DIR,
@@ -1221,9 +1221,15 @@ class AppHandler(BaseHTTPRequestHandler):
                 """,
                 params,
             ).fetchall()
+            items_by_inv: dict[int, list[dict]] = {}
+            for it in conn.execute(
+                "SELECT invoice_id, item_name, unit, quantity, unit_price, tax_rate, amount, total_amount FROM invoice_items ORDER BY invoice_id ASC, line_no ASC, id ASC"
+            ).fetchall():
+                items_by_inv.setdefault(it["invoice_id"], []).append(dict(it))
         out = []
         for r in rows:
             d = dict(r)
+            d["items"] = items_by_inv.get(d["id"], [])
             idir = d.get("direction") or "sale"
             is_pur = idir == "purchase"
             pname = (d.get("seller_name") if is_pur else d.get("buyer_name")) or (d.get("canonical_name") or "")
