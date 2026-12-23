@@ -2457,17 +2457,22 @@
         { key: "debit", label: "Tiền ra (Phát sinh Nợ)", hints: ["phat sinh no", "ghi no", "tien ra", "no", "debit"] },
         { key: "details", label: "Nội dung chuyển khoản *", hints: ["noi dung", "dien giai", "details"] },
         { key: "counterparty", label: "Tên người chuyển / ĐV chuyển", hints: ["don vi thu huong", "nguoi chuyen", "doi tac", "ten", "beneficiary"] },
-        { key: "account", label: "Số TK đối ứng", hints: ["tai khoan", "stk", "account"] },
+        { key: "account", label: "Số TK đối ứng", hints: ["tai khoan doi ung", "so tai khoan", "stk", "tai khoan", "account"], exclude: ["accounting", "hach toan", "ngay"] },
         { key: "bank", label: "Ngân hàng đối tác", hints: ["ngan hang", "bank"] },
         { key: "explicit_invoice", label: "Cột Hóa đơn có sẵn (nếu có)", hints: ["hoa don"] },
         { key: "note", label: "Cột Ghi chú", hints: ["ghi chu", "note"] },
       ];
 
       const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
-      const optsHtml = (hints) => {
+      const optsHtml = (hints, exclude = []) => {
         let best = -1;
         for (const h of hints) {
-          const found = headers.findIndex(c => norm(c).includes(h));
+          const found = headers.findIndex(c => {
+            const nc = norm(c);
+            if (!nc.includes(h)) return false;
+            if (exclude.some(ex => nc.includes(ex))) return false;
+            return true;
+          });
           if (found >= 0) { best = found; break; }
         }
         return `<option value="">-- Không dùng --</option>` + headers.map((c, idx) =>
@@ -2478,7 +2483,7 @@
       document.getElementById("mapper-fields").innerHTML = fields.map(f => `
         <div class="form-group">
           <label>${f.label}</label>
-          <select class="map-col-sel" data-key="${f.key}">${optsHtml(f.hints)}</select>
+          <select class="map-col-sel" data-key="${f.key}">${optsHtml(f.hints, f.exclude || [])}</select>
         </div>
       `).join("");
       renderMapperPreview();

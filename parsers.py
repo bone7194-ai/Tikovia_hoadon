@@ -14,6 +14,7 @@ from db import (
     apply_exclusion_rules,
     get_company_identity,
     get_conn,
+    is_valid_bank_account,
     now_iso,
 )
 
@@ -611,6 +612,8 @@ def parse_rows_with_explicit_mapping(
             details = get_cell("details")
             raw_cp = get_cell("counterparty")
             acc = get_cell("account")
+            if acc and not is_valid_bank_account(acc):
+                acc = ""
             bank_name = get_cell("bank")
             tx_no = get_cell("tx_no")
             if not tx_no:
@@ -841,6 +844,8 @@ def parse_uploaded_file(filename: str, data: bytes) -> dict[str, Any]:
             details = get_cell(bank_cols, "details")
             raw_cp = get_cell(bank_cols, "counterparty")
             acc = get_cell(bank_cols, "account")
+            if acc and not is_valid_bank_account(acc):
+                acc = ""
             bank_name = get_cell(bank_cols, "bank")
             tx_no = get_cell(bank_cols, "tx_no")
             if not tx_no:

@@ -11,6 +11,20 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 DB_PATH = os.path.join(DATA_DIR, "reconcile.db")
 
 
+def is_valid_bank_account(val: str | None) -> bool:
+    """Return True if val looks like a real bank account number (never a date/timestamp like '27/01/2026')."""
+    s = (val or "").strip()
+    if not s or len(s) < 4:
+        return False
+    # Reject DD/MM/YYYY, YYYY-MM-DD, DD-MM-YYYY, or datetime strings
+    if re.match(r"^\d{1,4}[/\-\.]\d{1,2}[/\-\.]\d{1,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$", s):
+        return False
+    # Must contain at least 4 digits
+    if sum(1 for ch in s if ch.isdigit()) < 4:
+        return False
+    return True
+
+
 def normalize_nfc(text: str | None) -> str:
     """Normalize text to precomposed Unicode NFC and trim outer whitespace."""
     if not text:
@@ -588,6 +602,32 @@ def init_db():
             conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'posted'")
         if "ledger_target" not in bank_cols:
             conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_target TEXT DEFAULT ''")
+
+        # Cleanup legacy bug where Excel 'Accounting Date' ('27/01/2026') was auto-mapped to bank account column
+        # and saved into customer_aliases.bank_account, causing all transactions on the same date to match one customer.
+        bad_alias_ids = [
+            r[0]
+            for r in conn.execute("SELECT id, bank_account FROM customer_aliases WHERE bank_account != ''").fetchall()
+            if not is_valid_bank_account(r[1])
+        ]
+        if bad_alias_ids:
+            ph = ",".join("?" for _ in bad_alias_ids)
+            conn.execute(f"UPDATE customer_aliases SET bank_account = '' WHERE id IN ({ph})", bad_alias_ids)
+            conn.execute(
+                f"DELETE FROM customer_aliases WHERE id IN ({ph}) AND COALESCE(alias_name, '') = '' AND COALESCE(keyword, '') = ''",
+                bad_alias_ids,
+            )
+
+        bad_tx_ids = [
+            r[0]
+            for r in conn.execute("SELECT id, counterparty_account FROM bank_transactions WHERE counterparty_account != ''").fetchall()
+            if not is_valid_bank_account(r[1])
+        ]
+        if bad_tx_ids:
+            for i in range(0, len(bad_tx_ids), 500):
+                chunk = bad_tx_ids[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                conn.execute(f"UPDATE bank_transactions SET counterparty_account = '' WHERE id IN ({ph})", chunk)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_batch ON bank_transactions(import_batch_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bank_lstatus ON bank_transactions(ledger_status)")
 
@@ -898,6 +938,8 @@ def add_or_update_alias(
     alias_name = normalize_nfc(alias_name)
     norm_alias = normalize_text(alias_name)
     bank_account = normalize_nfc(bank_account)
+    if bank_account and not is_valid_bank_account(bank_account):
+        bank_account = ""
     bank_name = normalize_nfc(bank_name)
     keyword = normalize_nfc(keyword)
     note = normalize_nfc(note)

@@ -9,6 +9,7 @@ from db import (
     find_or_create_customer,
     add_or_update_alias,
     apply_exclusion_rules,
+    is_valid_bank_account,
     VALID_INV_I_STATUS_SQL,
     now_iso,
 )
@@ -57,7 +58,7 @@ def resolve_bank_customers(conn) -> int:
     alias_name_map: dict[str, int] = {}
     keyword_list: list[tuple[str, int]] = []
     for a in aliases:
-        if a["bank_account"]:
+        if a["bank_account"] and is_valid_bank_account(a["bank_account"]):
             acc_map[a["bank_account"].strip()] = a["customer_id"]
         if a["normalized_alias"]:
             na = a["normalized_alias"]
@@ -100,7 +101,7 @@ def resolve_bank_customers(conn) -> int:
             continue
         matched_cid = None
         acc = (tx["counterparty_account"] or "").strip()
-        if acc and acc in acc_map:
+        if acc and is_valid_bank_account(acc) and acc in acc_map:
             matched_cid = acc_map[acc]
 
         if not matched_cid:
