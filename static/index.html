@@ -598,6 +598,64 @@
       margin-bottom: 12px;
       font-size: 13px;
     }
+    /* BizPOS / KiotViet Inventory Workspace */
+    .inv-subnav {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      background: linear-gradient(90deg, #1d4ed8 0%, #2563eb 100%);
+      padding: 8px 14px; border-radius: 12px; margin-bottom: 14px;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+    }
+    .inv-nav-group { position: relative; }
+    .inv-nav-btn {
+      background: transparent; color: #fff; border: none; border-radius: 8px;
+      padding: 8px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; transition: background 0.15s;
+    }
+    .inv-nav-btn:hover, .inv-nav-btn.active { background: rgba(255,255,255,0.2); }
+    .inv-nav-menu {
+      display: none; position: absolute; left: 0; top: calc(100% + 4px); min-width: 210px;
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 6px;
+      box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18); z-index: 60;
+    }
+    .inv-nav-group:hover .inv-nav-menu, .inv-nav-group.open .inv-nav-menu { display: block; }
+    .inv-nav-item {
+      display: block; width: 100%; text-align: left; background: transparent; border: none;
+      padding: 9px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; color: #334155;
+      cursor: pointer; transition: background 0.12s;
+    }
+    .inv-nav-item:hover { background: #eff6ff; color: #1d4ed8; }
+    .inv-nav-item.active { background: #dbeafe; color: #1d4ed8; }
+    .inv-workspace { display: flex; gap: 14px; align-items: flex-start; }
+    .inv-sidebar {
+      width: 265px; min-width: 265px; background: #fff; border: 1px solid #e2e8f0;
+      border-radius: 14px; padding: 14px; box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .inv-sidebar.hidden { display: none; }
+    .inv-filter-box {
+      border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #fcfdff;
+    }
+    .inv-filter-title {
+      font-size: 12.5px; font-weight: 700; color: #0f172a; margin-bottom: 8px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .inv-main { flex: 1; min-width: 0; }
+    .inv-topbar {
+      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px;
+      padding: 10px 14px; margin-bottom: 12px; box-shadow: var(--shadow);
+    }
+    .inv-search-input {
+      flex: 1; min-width: 220px; padding: 8px 12px !important; border-radius: 8px !important;
+      border: 1px solid #cbd5e1 !important; font-size: 13.5px !important;
+    }
+    .inv-prod-icon {
+      width: 30px; height: 30px; border-radius: 8px; background: #f1f5f9; border: 1px solid #e2e8f0;
+      display: inline-flex; align-items: center; justify-content: center; font-size: 15px; color: #64748b; flex-shrink: 0;
+    }
+    .inv-summary-row td {
+      background: #f8fafc !important; font-weight: 700; color: #0f172a; border-bottom: 2px solid #cbd5e1;
+    }
   </style>
 </head>
 <body>
@@ -1590,92 +1648,272 @@
       </div>
     </div>
 
-    <!-- TAB 9: INVENTORY / NHẬP - XUẤT - TỒN KHO (MODULAR) -->
+    <!-- TAB 9: INVENTORY / KHO & HÀNG HÓA (BIZPOS / KIOTVIET STYLE - MODULAR) -->
     <div id="tab-inventory" class="panel">
-      <div class="kpi-grid" style="margin-bottom:14px;">
-        <div class="kpi">
-          <div class="kpi-label">Mặt Hàng Theo Dõi Kho</div>
-          <div class="kpi-value" id="inv-kpi-count">0</div>
-          <div class="kpi-sub" id="inv-kpi-unmapped">Tự đồng bộ từ Hóa đơn Nhập &amp; Bán</div>
+      <!-- BizPOS Top Sub-Nav Bar -->
+      <div class="inv-subnav">
+        <div class="inv-nav-group">
+          <button type="button" class="inv-nav-btn active" id="inv-nav-goods" onclick="switchInvView('products')">📦 Hàng hóa ▾</button>
+          <div class="inv-nav-menu">
+            <button type="button" class="inv-nav-item active" data-inv-view="products" onclick="switchInvView('products')">Danh sách hàng hóa</button>
+            <button type="button" class="inv-nav-item" data-inv-view="pricing" onclick="switchInvView('pricing')">Thiết lập giá</button>
+            <button type="button" class="inv-nav-item" data-inv-view="categories" onclick="switchInvView('categories')">Nhóm hàng</button>
+          </div>
         </div>
-        <div class="kpi success">
-          <div class="kpi-label">Tổng Giá Trị Nhập Kho</div>
-          <div class="kpi-value" id="inv-kpi-imp">0 đ</div>
-          <div class="kpi-sub">Từ Hóa đơn đầu vào (đã chốt)</div>
+        <div class="inv-nav-group">
+          <button type="button" class="inv-nav-btn" id="inv-nav-purchase" onclick="switchInvView('imports')">🛒 Mua hàng ▾</button>
+          <div class="inv-nav-menu">
+            <button type="button" class="inv-nav-item" data-inv-view="imports" onclick="switchInvView('imports')">Nhập hàng (HĐ đầu vào)</button>
+            <button type="button" class="inv-nav-item" data-inv-view="adjustments" onclick="switchInvView('adjustments')">Kiểm kho &amp; Hao hụt</button>
+          </div>
         </div>
-        <div class="kpi cyan">
-          <div class="kpi-label">Tổng Doanh Thu Xuất Kho</div>
-          <div class="kpi-value" id="inv-kpi-exp">0 đ</div>
-          <div class="kpi-sub">Từ Hóa đơn bán ra (có chi tiết hàng)</div>
-        </div>
-        <div class="kpi warn">
-          <div class="kpi-label">Giá Trị Tồn Kho Ước Tính</div>
-          <div class="kpi-value" id="inv-kpi-val">0 đ</div>
-          <div class="kpi-sub">Theo đơn giá nhập bình quân</div>
-        </div>
-        <div class="kpi danger">
-          <div class="kpi-label">Cảnh Báo Âm Kho</div>
-          <div class="kpi-value" id="inv-kpi-neg">0</div>
-          <div class="kpi-sub">Cần nhập tồn đầu kỳ hoặc gộp tên hàng</div>
+        <button type="button" class="inv-nav-btn" id="inv-nav-exports" onclick="switchInvView('exports')">📤 Xuất bán (HĐ bán ra)</button>
+        <div style="margin-left:auto; display:flex; align-items:center; gap:10px; color:#e0e7ff; font-size:12.5px; font-weight:600;">
+          <span id="inv-subnav-kpi">0 mặt hàng • Tồn: 0 đ</span>
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-title" style="flex-wrap:wrap; gap:8px;">
-          <span>📦 Sổ Tổng Hợp Nhập – Xuất – Tồn Kho Hàng Hóa (Liên kết trực tiếp Hóa đơn Mua &amp; Bán)</span>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-sm btn-primary" onclick="syncInventoryProducts()">🔄 Đồng bộ hàng từ Hóa đơn</button>
-            <button class="btn btn-sm btn-warn" onclick="openInvAdjModal(null)">+ Phiếu kiểm kê / Hao hụt</button>
-            <button class="btn btn-sm btn-success" onclick="exportInventoryExcel()">📥 Xuất Excel Nhập-Xuất-Tồn</button>
+      <div class="inv-workspace">
+        <!-- Left Collapsible Filter Sidebar (BizPOS style) -->
+        <aside id="inv-sidebar" class="inv-sidebar">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:14.5px; color:#0f172a;">Bộ lọc tìm kiếm</strong>
+            <button type="button" class="btn btn-sm" style="padding:2px 8px;" onclick="clearInventoryFilters()">Xóa lọc</button>
           </div>
-        </div>
-        <div class="toolbar">
-          <div class="toolbar-left">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;">
+
+          <div class="inv-filter-box">
+            <div class="inv-filter-title">
+              <span>Nhóm hàng</span>
+              <a href="#" onclick="event.preventDefault(); openInvCreateModal();" style="font-size:11.5px;color:#2563eb;text-decoration:none;font-weight:700;">+ Tạo mới</a>
+            </div>
+            <select id="inv-flt-category" style="width:100%;" onchange="invPage=1; renderInventoryActiveView()">
+              <option value="all">Tất cả nhóm hàng</option>
+            </select>
+          </div>
+
+          <div class="inv-filter-box">
+            <div class="inv-filter-title"><span>Tồn kho</span></div>
+            <select id="filter-inv-stock-status" style="width:100%;" onchange="invPage=1; renderInventoryActiveView()">
+              <option value="all">Tất cả</option>
+              <option value="ok">🟢 Còn hàng trong kho (&gt; 0)</option>
+              <option value="negative">🔴 Đang âm kho (&lt; 0)</option>
+              <option value="low">🟡 Dưới định mức tồn</option>
+              <option value="zero">⚪ Hết hàng (= 0)</option>
+            </select>
+          </div>
+
+          <div class="inv-filter-box">
+            <div class="inv-filter-title"><span>Thời gian phát sinh</span></div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:6px;cursor:pointer;">
+              <input type="radio" name="inv-time-mode" value="all" checked onchange="toggleInvTimeMode()" />
+              <span>Toàn thời gian (theo năm chọn)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:6px;cursor:pointer;">
+              <input type="radio" name="inv-time-mode" value="custom" onchange="toggleInvTimeMode()" />
+              <span>Tùy chỉnh khoảng ngày</span>
+            </label>
+            <div id="inv-time-custom-wrap" style="display:none; flex-direction:column; gap:6px; margin-top:6px;">
+              <input type="date" id="inv-stock-from" onchange="loadInventory()" style="width:100%;" />
+              <input type="date" id="inv-stock-to" onchange="loadInventory()" style="width:100%;" />
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:8px;color:#0e7490;font-weight:600;cursor:pointer;">
               <input type="checkbox" id="chk-inv-opening" checked onchange="loadInventory()" />
               <span>Cộng tồn đầu kỳ</span>
             </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#64748b;">
-              <input type="checkbox" id="chk-inv-untracked" onchange="loadInventory()" />
-              <span>Hiện cả Dịch vụ / Không theo dõi kho</span>
-            </label>
-            <select id="filter-inv-stock-status" onchange="renderInventoryTable()">
-              <option value="all">Tất cả trạng thái tồn</option>
-              <option value="negative">🔴 Đang âm kho (&lt; 0)</option>
-              <option value="ok">🟢 Còn tồn (&gt; 0)</option>
-              <option value="zero">⚪ Hết tồn (= 0)</option>
+          </div>
+
+          <div class="inv-filter-box">
+            <div class="inv-filter-title"><span>Nhà cung cấp</span></div>
+            <select id="inv-flt-supplier" style="width:100%;" onchange="invPage=1; renderInventoryActiveView()">
+              <option value="all">Tất cả nhà cung cấp</option>
             </select>
-            <input type="date" id="inv-stock-from" onchange="loadInventory()" title="Từ ngày" />
-            <span class="muted">→</span>
-            <input type="date" id="inv-stock-to" onchange="loadInventory()" title="Đến ngày" />
-            <input type="text" id="search-inventory" placeholder="Tìm mã hàng, tên hàng, ĐVT..." oninput="renderInventoryTable()" style="width:230px;" />
-            <button class="btn btn-sm" onclick="clearInventoryFilters()">🔄 Xóa lọc</button>
           </div>
-          <div class="toolbar-right">
-            <span class="muted" id="inv-table-summary"></span>
+
+          <div class="inv-filter-box">
+            <div class="inv-filter-title"><span>Trạng thái</span></div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" id="chk-inv-untracked" onchange="loadInventory()" />
+              <span>Hiện cả Dịch vụ / Ngừng theo dõi</span>
+            </label>
+          </div>
+        </aside>
+
+        <!-- Right Main Workspace -->
+        <div class="inv-main">
+          <div class="inv-topbar">
+            <button type="button" class="btn" id="btn-toggle-inv-sidebar" onclick="toggleInvSidebar()">☰ Ẩn bộ lọc</button>
+            <input type="text" id="search-inventory" class="inv-search-input" placeholder="🔍 Theo mã hàng, tên hàng, nhóm hàng..." oninput="invPage=1; renderInventoryActiveView()" />
+            <button type="button" class="btn btn-primary" onclick="openInvCreateModal()">+ Thêm mới</button>
+            <button type="button" class="btn" onclick="syncInventoryProducts()">🔄 Đồng bộ từ HĐ</button>
+            <button type="button" class="btn btn-warn" onclick="openInvAdjModal(null)">📝 Kiểm kho</button>
+            <button type="button" class="btn btn-success" onclick="exportInventoryExcel()">📥 Xuất file</button>
+          </div>
+
+          <!-- View 1: Danh sách hàng hóa (BizPOS style) -->
+          <div id="inv-view-products" class="card" style="padding:0; overflow:hidden;">
+            <div class="table-wrap" style="max-height:70vh; min-height:460px; border:none; border-radius:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:42px;text-align:center;">STT</th>
+                    <th>MÃ HÀNG</th>
+                    <th>TÊN HÀNG</th>
+                    <th class="num">GIÁ BÁN</th>
+                    <th class="num">GIÁ VỐN</th>
+                    <th class="num">TỒN KHO</th>
+                    <th class="num">NHẬP / XUẤT</th>
+                    <th>THỜI GIAN TẠO</th>
+                    <th>THAO TÁC</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-inventory"></tbody>
+              </table>
+            </div>
+            <div id="inv-pg-bar" class="pagination-bar" style="padding:10px 16px; margin-top:0;"></div>
+          </div>
+
+          <!-- View 2: Thiết lập giá -->
+          <div id="inv-view-pricing" class="card" style="display:none; padding:0; overflow:hidden;">
+            <div style="padding:12px 16px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+              <strong>💲 Thiết Lập Bảng Giá Bán &amp; So Sánh Giá Vốn</strong>
+              <span class="muted">Nhập giá bán mới rồi bấm Lưu ở từng dòng</span>
+            </div>
+            <div class="table-wrap" style="max-height:68vh; border:none; border-radius:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="stt">STT</th>
+                    <th>MÃ HÀNG</th>
+                    <th>TÊN HÀNG (ĐVT)</th>
+                    <th class="num">GIÁ VỐN BQ</th>
+                    <th class="num">GIÁ BÁN TB (HĐ)</th>
+                    <th class="num">GIÁ BÁN NIÊM YẾT</th>
+                    <th class="num">LÃI GỘP DỰ KIẾN</th>
+                    <th>LƯU</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-inv-pricing"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- View 3: Nhóm hàng -->
+          <div id="inv-view-categories" class="card" style="display:none;">
+            <div class="card-title"><span>🗂️ Thống Kê Theo Nhóm Hàng</span></div>
+            <div class="table-wrap" style="max-height:66vh;">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="stt">STT</th>
+                    <th>NHÓM HÀNG</th>
+                    <th class="num">SỐ MẶT HÀNG</th>
+                    <th class="num">TỔNG TỒN KHO (SL)</th>
+                    <th class="num">GIÁ TRỊ NHẬP</th>
+                    <th class="num">GIÁ TRỊ XUẤT</th>
+                    <th class="num">GIÁ TRỊ TỒN KHO</th>
+                    <th>XEM</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-inv-categories"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- View 4: Nhập hàng / Xuất bán (Receipts) -->
+          <div id="inv-view-receipts" class="card" style="display:none; padding:0; overflow:hidden;">
+            <div style="padding:12px 16px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+              <strong id="inv-receipts-title">🛒 Danh Sách Phiếu Nhập Hàng (Từ Hóa Đơn Đầu Vào)</strong>
+              <span class="muted" id="inv-receipts-count"></span>
+            </div>
+            <div class="table-wrap" style="max-height:68vh; border:none; border-radius:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="stt">STT</th>
+                    <th>MÃ PHIẾU / SỐ HĐ</th>
+                    <th>NGÀY CHỨNG TỪ</th>
+                    <th id="inv-receipts-partner-hdr">NHÀ CUNG CẤP</th>
+                    <th class="num">SỐ MẶT HÀNG</th>
+                    <th class="num">TỔNG SL</th>
+                    <th class="num">TỔNG TIỀN</th>
+                    <th>CHI TIẾT HÀNG HÓA</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-inv-receipts"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- View 5: Kiểm kho & Hao hụt -->
+          <div id="inv-view-adjustments" class="card" style="display:none; padding:0; overflow:hidden;">
+            <div style="padding:12px 16px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+              <strong>📝 Lịch Sử Phiếu Kiểm Kho / Điều Chỉnh / Hao Hụt</strong>
+              <button type="button" class="btn btn-sm btn-primary" onclick="openInvAdjModal(null)">+ Tạo phiếu kiểm kho</button>
+            </div>
+            <div class="table-wrap" style="max-height:68vh; border:none; border-radius:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="stt">STT</th>
+                    <th>MÃ PHIẾU</th>
+                    <th>NGÀY</th>
+                    <th>MẶT HÀNG</th>
+                    <th>LOẠI</th>
+                    <th class="num">CHÊNH LỆCH SL</th>
+                    <th class="num">GIÁ TRỊ</th>
+                    <th>GHI CHÚ</th>
+                    <th>XÓA</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-inv-adjustments"></tbody>
+              </table>
+            </div>
           </div>
         </div>
-        <div class="table-wrap" style="max-height:70vh; min-height:420px;">
-          <table>
-            <thead>
-              <tr>
-                <th class="stt">STT</th>
-                <th>Mã hàng</th>
-                <th>Tên hàng hóa chuẩn &amp; Tên gộp</th>
-                <th>ĐVT</th>
-                <th class="num">Tồn đầu kỳ</th>
-                <th class="num">Nhập (HĐ mua)</th>
-                <th class="num">Xuất (HĐ bán)</th>
-                <th class="num">Điều chỉnh</th>
-                <th class="num">Tồn cuối kỳ</th>
-                <th class="num">Giá vốn BQ</th>
-                <th class="num">Giá trị tồn</th>
-                <th>Thao tác</th>
-              </tr>
-            </thead>
-            <tbody id="tbody-inventory"></tbody>
-          </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Create New Product (+ Thêm mới) -->
+  <div id="modal-inv-create" class="modal-backdrop">
+    <div class="modal" style="max-width:560px;">
+      <div class="modal-header">
+        <h3>➕ Thêm Hàng Hóa Mới</h3>
+        <button class="btn btn-sm" onclick="closeModal('modal-inv-create')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Mã hàng (để trống tự tạo SP-xxxx)</label>
+            <input type="text" id="inv-new-sku" placeholder="VD: SP001" />
+          </div>
+          <div class="form-group">
+            <label>Nhóm hàng</label>
+            <input type="text" id="inv-new-cat" value="Thực phẩm đông lạnh" placeholder="Thịt heo, Thịt gà, Hải sản..." />
+          </div>
         </div>
+        <div class="form-group" style="margin-top:8px;">
+          <label>Tên hàng hóa *</label>
+          <input type="text" id="inv-new-name" placeholder="VD: Sườn vai heo đông lạnh" />
+        </div>
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="form-group">
+            <label>Đơn vị tính (ĐVT)</label>
+            <input type="text" id="inv-new-unit" value="Kg" placeholder="Kg, Thùng, Gói, Cái..." />
+          </div>
+          <div class="form-group">
+            <label>Giá bán niêm yết (VNĐ)</label>
+            <input type="number" id="inv-new-price" value="0" step="1000" />
+          </div>
+          <div class="form-group">
+            <label>Định mức tồn tối thiểu</label>
+            <input type="number" id="inv-new-min" value="0" step="1" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" onclick="closeModal('modal-inv-create')">Hủy</button>
+        <button class="btn btn-primary" onclick="submitInvCreate()">💾 Lưu hàng hóa</button>
       </div>
     </div>
   </div>
@@ -1767,6 +2005,16 @@
         <div class="form-group" style="margin-top:8px;">
           <label>Tên hàng hóa chuẩn *</label>
           <input type="text" id="inv-edit-name" />
+        </div>
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="form-group">
+            <label>Nhóm hàng</label>
+            <input type="text" id="inv-edit-cat" placeholder="Hàng hóa / Thực phẩm đông lạnh..." />
+          </div>
+          <div class="form-group">
+            <label>Giá bán niêm yết (VNĐ)</label>
+            <input type="number" id="inv-edit-price" value="0" step="1000" />
+          </div>
         </div>
         <div class="form-grid" style="margin-top:8px;">
           <div class="form-group">
@@ -6149,13 +6397,62 @@
       }
     }
 
-    // ==================== TAB 9: INVENTORY (MODULAR) ====================
+    // ==================== TAB 9: INVENTORY (BIZPOS / KIOTVIET STYLE - MODULAR) ====================
     let _invItems = [];
+    let _invActiveView = "products";
+    let invPage = 1;
+    let invPageSize = 15;
+
+    function toggleInvSidebar() {
+      const sb = document.getElementById("inv-sidebar");
+      const btn = document.getElementById("btn-toggle-inv-sidebar");
+      if (!sb) return;
+      const hidden = sb.classList.toggle("hidden");
+      if (btn) btn.textContent = hidden ? "☰ Hiện bộ lọc" : "☰ Ẩn bộ lọc";
+    }
+
+    function toggleInvTimeMode() {
+      const mode = document.querySelector('input[name="inv-time-mode"]:checked')?.value || "all";
+      const wrap = document.getElementById("inv-time-custom-wrap");
+      if (wrap) wrap.style.display = mode === "custom" ? "flex" : "none";
+      if (mode === "all") {
+        const f = document.getElementById("inv-stock-from");
+        const t = document.getElementById("inv-stock-to");
+        if (f) f.value = "";
+        if (t) t.value = "";
+        loadInventory();
+      }
+    }
+
+    function switchInvView(view) {
+      _invActiveView = view;
+      document.querySelectorAll(".inv-nav-item").forEach(b => b.classList.toggle("active", b.dataset.invView === view));
+      document.getElementById("inv-nav-goods")?.classList.toggle("active", ["products", "pricing", "categories"].includes(view));
+      document.getElementById("inv-nav-purchase")?.classList.toggle("active", ["imports", "adjustments"].includes(view));
+      document.getElementById("inv-nav-exports")?.classList.toggle("active", view === "exports");
+
+      ["inv-view-products", "inv-view-pricing", "inv-view-categories", "inv-view-receipts", "inv-view-adjustments"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = "none";
+      });
+      if (view === "products") document.getElementById("inv-view-products").style.display = "block";
+      else if (view === "pricing") document.getElementById("inv-view-pricing").style.display = "block";
+      else if (view === "categories") document.getElementById("inv-view-categories").style.display = "block";
+      else if (view === "imports" || view === "exports") document.getElementById("inv-view-receipts").style.display = "block";
+      else if (view === "adjustments") document.getElementById("inv-view-adjustments").style.display = "block";
+
+      if (view === "imports" || view === "exports") loadInvReceipts(view === "imports" ? "purchase" : "sale");
+      else if (view === "adjustments") loadInvAdjustments();
+      else renderInventoryActiveView();
+    }
 
     function clearInventoryFilters() {
       ["inv-stock-from", "inv-stock-to", "search-inventory"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
-      const st = document.getElementById("filter-inv-stock-status");
-      if (st) st.value = "all";
+      ["filter-inv-stock-status", "inv-flt-category", "inv-flt-supplier"].forEach(id => { const el = document.getElementById(id); if (el) el.value = "all"; });
+      const allR = document.querySelector('input[name="inv-time-mode"][value="all"]');
+      if (allR) allR.checked = true;
+      toggleInvTimeMode();
+      invPage = 1;
       loadInventory();
     }
 
@@ -6175,15 +6472,295 @@
       const d = await api(`/api/inventory/summary?${qs.toString()}`);
       _invItems = d.items || [];
       const k = d.kpi || {};
-      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      setTxt("badge-inventory", k.tracked_products || 0);
-      setTxt("inv-kpi-count", (k.tracked_products || 0).toLocaleString("vi-VN"));
-      setTxt("inv-kpi-unmapped", d.unmapped_item_rows > 0 ? `⚠️ Có ${d.unmapped_item_rows} dòng hàng mới — bấm Đồng bộ!` : "Đã đồng bộ đầy đủ từ Hóa đơn");
-      setTxt("inv-kpi-imp", fmtMoney(k.total_import_value || 0));
-      setTxt("inv-kpi-exp", fmtMoney(k.total_export_value || 0));
-      setTxt("inv-kpi-val", fmtMoney(k.total_closing_value || 0));
-      setTxt("inv-kpi-neg", (k.negative_stock_count || 0).toLocaleString("vi-VN"));
-      renderInventoryTable();
+      const bEl = document.getElementById("badge-inventory");
+      if (bEl) bEl.textContent = k.tracked_products || 0;
+      const kpiBar = document.getElementById("inv-subnav-kpi");
+      if (kpiBar) {
+        const negTxt = k.negative_stock_count ? ` • 🔴 ${k.negative_stock_count} âm kho` : "";
+        const unmTxt = d.unmapped_item_rows ? ` • ⚠️ ${d.unmapped_item_rows} dòng mới` : "";
+        kpiBar.textContent = `${(k.tracked_products || 0).toLocaleString("vi-VN")} hàng hóa • Giá trị tồn: ${fmtMoney(k.total_closing_value || 0)}${negTxt}${unmTxt}`;
+      }
+      // Populate category & supplier sidebar filters
+      const catSel = document.getElementById("inv-flt-category");
+      if (catSel) {
+        const prev = catSel.value;
+        catSel.innerHTML = `<option value="all">Tất cả nhóm hàng</option>` + (d.categories || []).map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+        if ([...catSel.options].some(o => o.value === prev)) catSel.value = prev;
+      }
+      const supSel = document.getElementById("inv-flt-supplier");
+      if (supSel) {
+        const prev = supSel.value;
+        supSel.innerHTML = `<option value="all">Tất cả nhà cung cấp</option>` + (d.suppliers || []).map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+        if ([...supSel.options].some(o => o.value === prev)) supSel.value = prev;
+      }
+      renderInventoryActiveView();
+    }
+
+    function getFilteredInventoryItems() {
+      const q = (document.getElementById("search-inventory")?.value || "").trim();
+      const stF = document.getElementById("filter-inv-stock-status")?.value || "all";
+      const catF = document.getElementById("inv-flt-category")?.value || "all";
+      const supF = document.getElementById("inv-flt-supplier")?.value || "all";
+      return _invItems.filter(it => {
+        if (stF !== "all" && it.stock_status !== stF) return false;
+        if (catF !== "all" && (it.category || "Hàng hóa") !== catF) return false;
+        if (supF !== "all" && !(it.suppliers || []).includes(supF)) return false;
+        if (!q) return true;
+        const aliasTxt = (it.aliases || []).map(a => a.raw_item_name).join(" ");
+        return matchVN(`${it.sku} ${it.canonical_name} ${it.base_unit} ${it.category} ${aliasTxt}`, q);
+      });
+    }
+
+    function renderInventoryActiveView() {
+      if (_invActiveView === "pricing") renderInventoryPricing();
+      else if (_invActiveView === "categories") renderInventoryCategories();
+      else renderInventoryTable();
+    }
+
+    function renderInventoryTable() {
+      const tbody = document.getElementById("tbody-inventory");
+      const pgBar = document.getElementById("inv-pg-bar");
+      if (!tbody) return;
+      const filtered = getFilteredInventoryItems();
+      const fmtQ = (v) => Number(v || 0).toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center;padding:32px;">Chưa có dữ liệu hàng hóa phù hợp. Bấm <strong>🔄 Đồng bộ từ HĐ</strong> để tải toàn bộ mặt hàng từ Hóa đơn Mua &amp; Bán!</td></tr>`;
+        if (pgBar) pgBar.innerHTML = "";
+        return;
+      }
+
+      const totStockQty = filtered.reduce((s, x) => s + (x.closing_qty || 0), 0);
+      const totImpVal = filtered.reduce((s, x) => s + (x.import_value || 0), 0);
+      const totExpVal = filtered.reduce((s, x) => s + (x.export_value || 0), 0);
+
+      const totalPages = Math.max(1, Math.ceil(filtered.length / invPageSize));
+      if (invPage > totalPages) invPage = totalPages;
+      const start = (invPage - 1) * invPageSize;
+      const slice = filtered.slice(start, start + invPageSize);
+
+      const summaryRow = `
+        <tr class="inv-summary-row">
+          <td></td>
+          <td colspan="2" class="muted">Tổng cộng (${filtered.length} mặt hàng)</td>
+          <td class="num"></td>
+          <td class="num"></td>
+          <td class="num" style="color:${totStockQty < 0 ? "#b91c1c" : "#0f172a"};">${fmtQ(totStockQty)}</td>
+          <td class="num"><span style="color:#047857;">+${fmtMoney(totImpVal)}</span> / <span style="color:#0e7490;">-${fmtMoney(totExpVal)}</span></td>
+          <td></td>
+          <td></td>
+        </tr>`;
+
+      tbody.innerHTML = summaryRow + slice.map((it, idx) => {
+        const isNeg = it.closing_qty < -0.001;
+        const unitSfx = it.base_unit ? ` (${esc(it.base_unit)})` : "";
+        const createdShort = it.created_at ? fmtDateVN(it.created_at).slice(0, 16) : "";
+        return `
+        <tr style="${!it.track_stock ? "opacity:0.62;" : ""}">
+          <td class="stt">${start + idx + 1}</td>
+          <td style="white-space:nowrap;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="inv-prod-icon">📦</span>
+              <code>${esc(it.sku)}</code>
+            </div>
+          </td>
+          <td>
+            <div style="font-weight:700; color:#0f172a; cursor:pointer;" onclick="openInvCardModal(${it.id})">${esc(it.canonical_name)}${unitSfx}</div>
+            <div class="muted" style="margin-top:2px;">
+              ${esc(it.category || "Hàng hóa")}${it.alias_count > 1 ? ` • 🔗 Gộp ${it.alias_count} tên` : ""}${!it.track_stock ? " • ⛔ Dịch vụ" : ""}
+            </div>
+          </td>
+          <td class="num">${it.sale_price ? fmtMoney(it.sale_price) : "0"}</td>
+          <td class="num">${it.avg_unit_cost ? fmtMoney(it.avg_unit_cost) : "0"}</td>
+          <td class="num" style="color:${isNeg ? "#b91c1c" : "#0f172a"}; font-weight:700;">${fmtQ(it.closing_qty)}</td>
+          <td class="num">
+            <span style="color:#047857;">+${fmtQ(it.import_qty)}</span> / <span style="color:#0e7490;">-${fmtQ(it.export_qty)}</span>
+          </td>
+          <td class="muted" style="white-space:nowrap;">${esc(createdShort)}</td>
+          <td style="white-space:nowrap;">
+            <div class="chip-row">
+              <button class="btn btn-sm btn-primary" onclick="openInvCardModal(${it.id})">Thẻ kho</button>
+              <button class="btn btn-sm" onclick="openInvMergeModal(${it.id})">Gộp</button>
+              <button class="btn btn-sm" onclick="openInvEditModal(${it.id})">Sửa</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join("");
+
+      if (pgBar) {
+        pgBar.innerHTML = `
+          <div class="pg-info">
+            <span>Hiển thị</span>
+            <select onchange="invPageSize=Number(this.value); invPage=1; renderInventoryTable();" style="padding:3px 8px;">
+              ${[15, 30, 50, 100].map(n => `<option value="${n}" ${n === invPageSize ? "selected" : ""}>${n} dòng</option>`).join("")}
+            </select>
+            <span>${start + 1}–${Math.min(start + invPageSize, filtered.length)} trong ${filtered.length} hàng hóa</span>
+          </div>
+          <div class="pg-controls">
+            <button class="pg-btn" ${invPage <= 1 ? "disabled" : ""} onclick="invPage=1; renderInventoryTable();">«</button>
+            <button class="pg-btn" ${invPage <= 1 ? "disabled" : ""} onclick="invPage--; renderInventoryTable();">‹</button>
+            <span style="padding:0 8px;font-weight:700;">${invPage} / ${totalPages}</span>
+            <button class="pg-btn" ${invPage >= totalPages ? "disabled" : ""} onclick="invPage++; renderInventoryTable();">›</button>
+            <button class="pg-btn" ${invPage >= totalPages ? "disabled" : ""} onclick="invPage=${totalPages}; renderInventoryTable();">»</button>
+          </div>`;
+      }
+    }
+
+    function renderInventoryPricing() {
+      const tbody = document.getElementById("tbody-inv-pricing");
+      if (!tbody) return;
+      const filtered = getFilteredInventoryItems();
+      tbody.innerHTML = filtered.slice(0, 150).map((it, idx) => {
+        const profit = (it.sale_price || 0) - (it.avg_unit_cost || 0);
+        const pct = it.avg_unit_cost > 0 ? Math.round((profit / it.avg_unit_cost) * 100) : 0;
+        return `
+        <tr>
+          <td class="stt">${idx + 1}</td>
+          <td><code>${esc(it.sku)}</code></td>
+          <td><strong>${esc(it.canonical_name)}</strong> <span class="muted">(${esc(it.base_unit || "—")})</span></td>
+          <td class="num">${fmtMoney(it.avg_unit_cost || 0)}</td>
+          <td class="num muted">${fmtMoney(it.avg_sale_price || 0)}</td>
+          <td class="num"><input type="number" id="inv-price-inp-${it.id}" value="${it.sale_price || 0}" step="1000" style="width:120px;text-align:right;padding:4px 6px;" /></td>
+          <td class="num" style="color:${profit >= 0 ? "#047857" : "#b91c1c"};">${fmtMoney(profit)} ${it.avg_unit_cost > 0 ? `(${pct}%)` : ""}</td>
+          <td><button class="btn btn-sm btn-primary" onclick="saveInlineInvPrice(${it.id})">💾 Lưu</button></td>
+        </tr>`;
+      }).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">Không có mặt hàng nào.</td></tr>`;
+    }
+
+    async function saveInlineInvPrice(pid) {
+      const p = _invItems.find(x => x.id === pid);
+      if (!p) return;
+      const newPrice = Number(document.getElementById(`inv-price-inp-${pid}`)?.value || 0);
+      await api("/api/inventory/product/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          product_id: pid,
+          sku: p.sku,
+          canonical_name: p.canonical_name,
+          base_unit: p.base_unit,
+          category: p.category,
+          track_stock: !!p.track_stock,
+          min_stock: p.min_stock,
+          sale_price: newPrice,
+          note: p.note,
+        }),
+      });
+      toast(`✅ Đã cập nhật giá bán ${p.canonical_name}: ${fmtMoney(newPrice)}`);
+      await loadInventory();
+    }
+
+    function renderInventoryCategories() {
+      const tbody = document.getElementById("tbody-inv-categories");
+      if (!tbody) return;
+      const map = {};
+      _invItems.forEach(it => {
+        const cat = it.category || "Hàng hóa";
+        if (!map[cat]) map[cat] = { cat, cnt: 0, qty: 0, imp: 0, exp: 0, val: 0 };
+        map[cat].cnt++;
+        map[cat].qty += it.closing_qty || 0;
+        map[cat].imp += it.import_value || 0;
+        map[cat].exp += it.export_value || 0;
+        map[cat].val += it.closing_value || 0;
+      });
+      const rows = Object.values(map).sort((a, b) => b.val - a.val);
+      tbody.innerHTML = rows.map((r, i) => `
+        <tr>
+          <td class="stt">${i + 1}</td>
+          <td><strong>${esc(r.cat)}</strong></td>
+          <td class="num">${r.cnt}</td>
+          <td class="num">${Number(r.qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
+          <td class="num" style="color:#047857;">${fmtMoney(r.imp)}</td>
+          <td class="num" style="color:#0e7490;">${fmtMoney(r.exp)}</td>
+          <td class="num"><strong>${fmtMoney(r.val)}</strong></td>
+          <td><button class="btn btn-sm btn-primary" onclick="document.getElementById('inv-flt-category').value='${esc(r.cat).replace(/'/g, "\\'")}'; switchInvView('products');">Xem hàng</button></td>
+        </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">Chưa có nhóm hàng.</td></tr>`;
+    }
+
+    async function loadInvReceipts(dir) {
+      const isPur = dir === "purchase";
+      document.getElementById("inv-receipts-title").textContent = isPur ? "🛒 Danh Sách Nhập Hàng (Từ Hóa Đơn Đầu Vào)" : "📤 Danh Sách Xuất Bán (Từ Hóa Đơn Bán Ra)";
+      document.getElementById("inv-receipts-partner-hdr").textContent = isPur ? "NHÀ CUNG CẤP" : "KHÁCH HÀNG";
+      const qs = new URLSearchParams({
+        direction: dir,
+        year: state.activeYear || "",
+        date_from: document.getElementById("inv-stock-from")?.value || "",
+        date_to: document.getElementById("inv-stock-to")?.value || "",
+      });
+      const rows = await api(`/api/inventory/receipts?${qs.toString()}`);
+      document.getElementById("inv-receipts-count").textContent = `${rows.length} chứng từ`;
+      const tbody = document.getElementById("tbody-inv-receipts");
+      tbody.innerHTML = rows.map((r, i) => `
+        <tr>
+          <td class="stt">${i + 1}</td>
+          <td style="white-space:nowrap;"><code>${esc(r.ref)}</code></td>
+          <td style="white-space:nowrap;">${esc(fmtDateVN(r.invoice_date))}</td>
+          <td><strong>${esc(r.partner)}</strong></td>
+          <td class="num">${r.item_count}</td>
+          <td class="num">${Number(r.total_qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
+          <td class="num"><strong>${fmtMoney(r.total_amount)}</strong></td>
+          <td class="details-cell">${esc((r.items_preview || "").slice(0, 120))}${(r.items_preview || "").length > 120 ? "…" : ""}</td>
+        </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">Chưa có chứng từ nào có chi tiết hàng hóa trong kỳ này.</td></tr>`;
+    }
+
+    async function loadInvAdjustments() {
+      const qs = new URLSearchParams({
+        year: state.activeYear || "",
+        date_from: document.getElementById("inv-stock-from")?.value || "",
+        date_to: document.getElementById("inv-stock-to")?.value || "",
+      });
+      const rows = await api(`/api/inventory/adjustments?${qs.toString()}`);
+      const typeLbl = { audit: "Kiểm kê", loss: "Hao hụt / Hủy", export_extra: "Xuất nội bộ", import_extra: "Nhập bổ sung" };
+      const tbody = document.getElementById("tbody-inv-adjustments");
+      tbody.innerHTML = rows.map((r, i) => `
+        <tr>
+          <td class="stt">${i + 1}</td>
+          <td><code>ĐC-${r.id}</code></td>
+          <td style="white-space:nowrap;">${esc(fmtDateVN(r.adj_date))}</td>
+          <td><code>${esc(r.sku)}</code> <strong>${esc(r.canonical_name)}</strong> (${esc(r.base_unit || "—")})</td>
+          <td><span class="badge badge-warn">${typeLbl[r.adj_type] || esc(r.adj_type)}</span></td>
+          <td class="num" style="color:${r.qty_delta < 0 ? "#b91c1c" : "#047857"}; font-weight:700;">${r.qty_delta > 0 ? "+" : ""}${Number(r.qty_delta).toLocaleString("vi-VN", { maximumFractionDigits: 3 })}</td>
+          <td class="num">${fmtMoney(r.total_value || 0)}</td>
+          <td>${esc(r.note || "")}</td>
+          <td><button class="btn btn-sm btn-danger" onclick="deleteInvAdjFromList(${r.id})">Xóa</button></td>
+        </tr>`).join("") || `<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">Chưa có phiếu kiểm kho / điều chỉnh nào.</td></tr>`;
+    }
+
+    async function deleteInvAdjFromList(aid) {
+      if (!confirm("Xóa phiếu điều chỉnh kho này?")) return;
+      await api(`/api/inventory/adjustment/${aid}`, { method: "DELETE" });
+      toast("Đã xóa phiếu kiểm kho");
+      await loadInventory();
+      await loadInvAdjustments();
+    }
+
+    function openInvCreateModal() {
+      document.getElementById("inv-new-sku").value = "";
+      document.getElementById("inv-new-name").value = "";
+      document.getElementById("inv-new-unit").value = "Kg";
+      document.getElementById("inv-new-price").value = "0";
+      document.getElementById("inv-new-min").value = "0";
+      openModal("modal-inv-create");
+    }
+
+    async function submitInvCreate() {
+      const name = document.getElementById("inv-new-name").value.trim();
+      if (!name) return alert("Vui lòng nhập tên hàng hóa.");
+      await api("/api/inventory/product/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku: document.getElementById("inv-new-sku").value.trim(),
+          canonical_name: name,
+          base_unit: document.getElementById("inv-new-unit").value.trim() || "Kg",
+          category: document.getElementById("inv-new-cat").value.trim() || "Hàng hóa",
+          sale_price: Number(document.getElementById("inv-new-price").value || 0),
+          min_stock: Number(document.getElementById("inv-new-min").value || 0),
+        }),
+      });
+      closeModal("modal-inv-create");
+      toast("✅ Đã thêm hàng hóa mới!");
+      await loadInventory();
     }
 
     async function syncInventoryProducts() {
@@ -6197,58 +6774,6 @@
         clearTaskStatus("❌ Lỗi đồng bộ kho");
         alert(e.message || "Lỗi đồng bộ kho");
       }
-    }
-
-    function renderInventoryTable() {
-      const tbody = document.getElementById("tbody-inventory");
-      if (!tbody) return;
-      const q = (document.getElementById("search-inventory")?.value || "").trim();
-      const stF = document.getElementById("filter-inv-stock-status")?.value || "all";
-      const filtered = _invItems.filter(it => {
-        if (stF !== "all" && it.stock_status !== stF) return false;
-        if (!q) return true;
-        const aliasTxt = (it.aliases || []).map(a => a.raw_item_name).join(" ");
-        return matchVN(`${it.sku} ${it.canonical_name} ${it.base_unit} ${aliasTxt}`, q);
-      });
-      const sumEl = document.getElementById("inv-table-summary");
-      if (sumEl) sumEl.textContent = `Hiển thị ${filtered.length} / ${_invItems.length} mặt hàng`;
-      if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:24px;">Chưa có dữ liệu hàng hóa. Hãy bấm nút <strong>🔄 Đồng bộ hàng từ Hóa đơn</strong> phía trên!</td></tr>`;
-        return;
-      }
-      const fmtQ = (v) => Number(v || 0).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
-      tbody.innerHTML = filtered.map((it, idx) => {
-        const isNeg = it.closing_qty < -0.001;
-        const rowStyle = isNeg ? ' style="background:#fef2f2;"' : (!it.track_stock ? ' style="opacity:0.65;"' : "");
-        const aliasPreview = it.alias_count > 1
-          ? `<div class="muted" style="margin-top:2px;">🔗 Đã gộp ${it.alias_count} tên hàng</div>`
-          : "";
-        return `
-        <tr${rowStyle}>
-          <td class="stt">${idx + 1}</td>
-          <td style="white-space:nowrap;"><code>${esc(it.sku)}</code></td>
-          <td>
-            <strong>${esc(it.canonical_name)}</strong>
-            ${!it.track_stock ? ` <span class="badge badge-muted">Dịch vụ</span>` : ""}
-            ${aliasPreview}
-          </td>
-          <td style="text-align:center;">${esc(it.base_unit || "—")}</td>
-          <td class="num">${fmtQ(it.opening_qty)}</td>
-          <td class="num" style="color:#047857;">${fmtQ(it.import_qty)}<div class="muted">${fmtMoney(it.import_value)}</div></td>
-          <td class="num" style="color:#0e7490;">${fmtQ(it.export_qty)}<div class="muted">${fmtMoney(it.export_value)}</div></td>
-          <td class="num">${fmtQ(it.adj_qty)}</td>
-          <td class="num" style="color:${isNeg ? "#b91c1c" : "#0f172a"}; font-weight:700;">${fmtQ(it.closing_qty)}${isNeg ? `<div style="font-size:11px;color:#dc2626;">⚠️ Âm kho</div>` : ""}</td>
-          <td class="num">${fmtMoney(it.avg_unit_cost)}</td>
-          <td class="num"><strong>${fmtMoney(it.closing_value)}</strong></td>
-          <td style="white-space:nowrap;">
-            <div class="chip-row">
-              <button class="btn btn-sm btn-primary" onclick="openInvCardModal(${it.id})">📋 Thẻ kho</button>
-              <button class="btn btn-sm" onclick="openInvMergeModal(${it.id})">🔗 Gộp tên</button>
-              <button class="btn btn-sm" onclick="openInvEditModal(${it.id})">✏️ Sửa / ĐK</button>
-            </div>
-          </td>
-        </tr>`;
-      }).join("");
     }
 
     async function openInvCardModal(pid) {
@@ -6319,6 +6844,8 @@
       document.getElementById("inv-edit-sku").value = p.sku || "";
       document.getElementById("inv-edit-unit").value = p.base_unit || "";
       document.getElementById("inv-edit-name").value = p.canonical_name || "";
+      document.getElementById("inv-edit-cat").value = p.category || "Hàng hóa";
+      document.getElementById("inv-edit-price").value = p.sale_price || 0;
       document.getElementById("inv-edit-min").value = p.min_stock || 0;
       document.getElementById("inv-edit-track").value = p.track_stock ? "1" : "0";
       document.getElementById("inv-op-year").value = state.activeYear || "2026";
@@ -6337,6 +6864,8 @@
           sku: document.getElementById("inv-edit-sku").value.trim(),
           base_unit: document.getElementById("inv-edit-unit").value.trim(),
           canonical_name: document.getElementById("inv-edit-name").value.trim(),
+          category: document.getElementById("inv-edit-cat").value.trim() || "Hàng hóa",
+          sale_price: Number(document.getElementById("inv-edit-price").value || 0),
           min_stock: Number(document.getElementById("inv-edit-min").value || 0),
           track_stock: document.getElementById("inv-edit-track").value === "1",
         }),

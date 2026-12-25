@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v78"
+APP_VERSION = "2026-12-25-v79"
 
 from db import (
     BASE_DIR,
@@ -75,11 +75,14 @@ from inventory import (
     sync_products_from_invoices,
     get_inventory_summary,
     get_product_stock_card,
+    create_inventory_product,
     update_inventory_product,
     merge_inventory_products,
     set_opening_stock,
     add_inventory_adjustment,
     delete_inventory_adjustment,
+    list_inventory_receipts,
+    list_inventory_adjustments,
     export_inventory_excel_bytes,
 )
 
@@ -362,6 +365,21 @@ class AppHandler(BaseHTTPRequestHandler):
                     data,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     filename=fname,
+                )
+            if path == "/api/inventory/receipts":
+                direction = qs.get("direction", ["purchase"])[0].strip()
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                return self._send_json(
+                    list_inventory_receipts(direction=direction, year=yr, date_from=d_from, date_to=d_to)
+                )
+            if path == "/api/inventory/adjustments":
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                return self._send_json(
+                    list_inventory_adjustments(year=yr, date_from=d_from, date_to=d_to)
                 )
             if path == "/api/export/customers-excel":
                 yr = qs.get("year", [""])[0].strip()
@@ -946,6 +964,20 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/inventory/sync":
                 return self._send_json(sync_products_from_invoices())
 
+            if path == "/api/inventory/product/create":
+                body = self._read_json_body()
+                return self._send_json(
+                    create_inventory_product(
+                        canonical_name=str(body.get("canonical_name") or ""),
+                        sku=str(body.get("sku") or ""),
+                        base_unit=str(body.get("base_unit") or "Kg"),
+                        category=str(body.get("category") or "Hàng hóa"),
+                        sale_price=float(body.get("sale_price") or 0),
+                        min_stock=float(body.get("min_stock") or 0),
+                        note=str(body.get("note") or ""),
+                    )
+                )
+
             if path == "/api/inventory/product/update":
                 body = self._read_json_body()
                 return self._send_json(
@@ -957,6 +989,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         category=str(body.get("category") or "Hàng hóa"),
                         track_stock=1 if body.get("track_stock", True) else 0,
                         min_stock=float(body.get("min_stock") or 0),
+                        sale_price=float(body.get("sale_price") or 0),
                         note=str(body.get("note") or ""),
                     )
                 )

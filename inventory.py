@@ -48,6 +48,7 @@ def init_inventory_schema(conn) -> None:
             category TEXT DEFAULT 'Hàng hóa',
             track_stock INTEGER NOT NULL DEFAULT 1,
             min_stock REAL NOT NULL DEFAULT 0,
+            sale_price REAL NOT NULL DEFAULT 0,
             note TEXT DEFAULT '',
             created_at TEXT NOT NULL
         );
@@ -95,6 +96,9 @@ def init_inventory_schema(conn) -> None:
         CREATE INDEX IF NOT EXISTS idx_inv_adj_prod_date ON inv_adjustments(product_id, adj_date);
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(inv_products)").fetchall()}
+    if "sale_price" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN sale_price REAL NOT NULL DEFAULT 0")
 
 
 def _is_likely_service_item(item_name: str) -> bool:
@@ -266,11 +270,13 @@ def get_inventory_summary(
         imp_val: dict[int, int] = {}
         exp_qty: dict[int, float] = {}
         exp_val: dict[int, int] = {}
+        suppliers_by_pid: dict[int, set[str]] = {}
+        all_suppliers: set[str] = set()
         unmapped_count = 0
 
         item_rows = conn.execute(
             f"""
-            SELECT i.direction, i.invoice_date, it.item_name, it.quantity, it.amount, it.total_amount
+            SELECT i.direction, i.invoice_date, i.seller_name, it.item_name, it.quantity, it.amount, it.total_amount
             FROM invoice_items it
             JOIN invoices i ON i.id = it.invoice_id
             WHERE COALESCE(it.item_name, '') != ''
@@ -293,6 +299,10 @@ def get_inventory_summary(
             if (r["direction"] or "sale") == "purchase":
                 imp_qty[pid] = imp_qty.get(pid, 0.0) + qty
                 imp_val[pid] = imp_val.get(pid, 0) + val
+                sname = (r["seller_name"] or "").strip()
+                if sname:
+                    suppliers_by_pid.setdefault(pid, set()).add(sname)
+                    all_suppliers.add(sname)
             else:
                 exp_qty[pid] = exp_qty.get(pid, 0.0) + qty
                 exp_val[pid] = exp_val.get(pid, 0) + val
@@ -399,15 +409,24 @@ def get_inventory_summary(
                 kpi_total_exp_val += ev
                 kpi_total_stock_val += closing_v
 
+            avg_sale_price = round(ev / eq) if eq > 0 else 0
+            cfg_sale_price = round(float(p["sale_price"] or 0.0))
+            eff_sale_price = cfg_sale_price if cfg_sale_price > 0 else avg_sale_price
+
             items_out.append(
                 {
                     "id": pid,
                     "sku": p["sku"],
                     "canonical_name": p["canonical_name"],
                     "base_unit": p["base_unit"],
-                    "category": p["category"],
+                    "category": p["category"] or "Hàng hóa",
                     "track_stock": int(p["track_stock"]),
                     "min_stock": min_s,
+                    "sale_price": eff_sale_price,
+                    "configured_sale_price": cfg_sale_price,
+                    "avg_sale_price": avg_sale_price,
+                    "suppliers": sorted(suppliers_by_pid.get(pid, set())),
+                    "created_at": p["created_at"] or "",
                     "note": p["note"],
                     "alias_count": len(aliases_by_pid.get(pid, [])),
                     "aliases": aliases_by_pid.get(pid, []),
@@ -436,12 +455,17 @@ def get_inventory_summary(
             )
         )
 
+    categories_list = sorted({x["category"] for x in items_out if x.get("category")})
+    total_closing_qty = round(sum(x["closing_qty"] for x in items_out if x["track_stock"]), 3)
     return {
         "items": items_out,
+        "categories": categories_list,
+        "suppliers": sorted(all_suppliers),
         "unmapped_item_rows": unmapped_count,
         "kpi": {
             "tracked_products": kpi_tracked,
             "negative_stock_count": kpi_negative,
+            "total_closing_qty": total_closing_qty,
             "total_import_value": kpi_total_imp_val,
             "total_export_value": kpi_total_exp_val,
             "total_closing_value": kpi_total_stock_val,
@@ -628,6 +652,7 @@ def update_inventory_product(
     category: str = "Hàng hóa",
     track_stock: int = 1,
     min_stock: float = 0.0,
+    sale_price: float = 0.0,
     note: str = "",
 ) -> dict[str, Any]:
     cname = normalize_nfc(canonical_name).strip()
@@ -639,7 +664,7 @@ def update_inventory_product(
             """
             UPDATE inv_products
             SET sku = ?, canonical_name = ?, normalized_name = ?, base_unit = ?,
-                category = ?, track_stock = ?, min_stock = ?, note = ?
+                category = ?, track_stock = ?, min_stock = ?, sale_price = ?, note = ?
             WHERE id = ?
             """,
             (
@@ -650,11 +675,111 @@ def update_inventory_product(
                 category.strip() or "Hàng hóa",
                 1 if track_stock else 0,
                 float(min_stock or 0.0),
+                float(sale_price or 0.0),
                 note.strip(),
                 product_id,
             ),
         )
     return {"ok": True, "id": product_id}
+
+
+def create_inventory_product(
+    canonical_name: str,
+    sku: str = "",
+    base_unit: str = "Kg",
+    category: str = "Hàng hóa",
+    sale_price: float = 0.0,
+    min_stock: float = 0.0,
+    note: str = "",
+) -> dict[str, Any]:
+    cname = normalize_nfc(canonical_name).strip()
+    if not cname:
+        raise ValueError("Tên hàng hóa không được trống.")
+    norm = normalize_text(cname)
+    unit = _norm_unit(base_unit)
+    ts = now_iso()
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        if not sku.strip():
+            cnt = conn.execute("SELECT COUNT(*) FROM inv_products").fetchone()[0] + 1
+            sku = f"SP-{cnt:04d}"
+        cur = conn.execute(
+            """
+            INSERT INTO inv_products (sku, canonical_name, normalized_name, base_unit, category, track_stock, min_stock, sale_price, note, created_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+            """,
+            (sku.strip(), cname, norm, unit, category.strip() or "Hàng hóa", float(min_stock or 0.0), float(sale_price or 0.0), note.strip(), ts),
+        )
+        pid = cur.lastrowid
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO inv_product_aliases (product_id, raw_item_name, normalized_raw, raw_unit, conversion_factor, note, created_at)
+            VALUES (?, ?, ?, ?, 1.0, '', ?)
+            """,
+            (pid, cname, norm, unit, ts),
+        )
+    return {"ok": True, "id": pid, "sku": sku.strip()}
+
+
+def list_inventory_receipts(
+    direction: str = "purchase",
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> list[dict[str, Any]]:
+    """List invoice-backed import receipts (purchase) or export receipts (sale) for BizPOS Nhập hàng / Xuất bán views."""
+    dir_val = "purchase" if direction == "purchase" else "sale"
+    d_sql, d_p = _date_where("i.invoice_date", str(year or "").strip(), str(date_from or "").strip(), str(date_to or "").strip())
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        rows = conn.execute(
+            f"""
+            SELECT i.id, i.series, i.invoice_no, i.invoice_date,
+                   i.seller_name, i.buyer_name, i.total_amount, i.status,
+                   COUNT(it.id) AS item_count,
+                   COALESCE(SUM(it.quantity), 0) AS total_qty,
+                   GROUP_CONCAT(it.item_name, ' | ') AS items_preview
+            FROM invoices i
+            JOIN invoice_items it ON it.invoice_id = i.id
+            WHERE COALESCE(i.direction, 'sale') = ?
+              AND COALESCE(i.ledger_status, 'posted') = 'posted'
+              AND {VALID_INV_I_STATUS_SQL}
+              {d_sql}
+            GROUP BY i.id
+            ORDER BY i.invoice_date DESC, i.id DESC
+            LIMIT 500
+            """,
+            [dir_val, *d_p],
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["ref"] = f"{d['series']}-{d['invoice_no']}"
+            d["partner"] = (d["seller_name"] if dir_val == "purchase" else d["buyer_name"]) or "(Khách lẻ)"
+            d["total_qty"] = round(float(d["total_qty"] or 0.0), 3)
+            out.append(d)
+        return out
+
+
+def list_inventory_adjustments(
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> list[dict[str, Any]]:
+    d_sql, d_p = _date_where("a.adj_date", str(year or "").strip(), str(date_from or "").strip(), str(date_to or "").strip())
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        rows = conn.execute(
+            f"""
+            SELECT a.*, p.sku, p.canonical_name, p.base_unit
+            FROM inv_adjustments a
+            JOIN inv_products p ON p.id = a.product_id
+            WHERE 1=1 {d_sql}
+            ORDER BY a.adj_date DESC, a.id DESC
+            """,
+            d_p,
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def merge_inventory_products(
