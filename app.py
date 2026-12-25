@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v74"
+APP_VERSION = "2026-12-25-v75"
 
 from db import (
     BASE_DIR,
@@ -1569,8 +1569,37 @@ def _open_browser(url: str):
         pass
 
 
+def _run_startup_retail_consolidation():
+    """One-time automatic sync of DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx & retail consolidation (<= 04/07/2026 vs > 04/07/2026)."""
+    flag_key = "auto_retail_consolidated_20260705"
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+        if row and row["value"] == "1":
+            return
+    try:
+        target = os.path.join(BASE_DIR, "DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx")
+        if os.path.isfile(target):
+            with open(target, "rb") as f:
+                import_parsed_data("DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx", f.read(), import_mode="auto")
+            with get_conn() as conn:
+                resolve_bank_customers(conn)
+        res = consolidate_retail_customers(cutoff_date="2026-07-05")
+        print(
+            f"[AUTO-RETAIL] Đã tự động gộp {res['customers_consolidated']} KH cá nhân lẻ "
+            f"({res['invoices_moved']} HĐ, {res['bank_tx_moved']} GD NH) theo mốc 04/07/2026."
+        )
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+    except Exception as exc:
+        print(f"[AUTO-RETAIL] Lỗi tự động gộp KH cá nhân lẻ: {exc}")
+
+
 def main():
     init_db()
+    _run_startup_retail_consolidation()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"
