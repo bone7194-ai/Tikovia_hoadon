@@ -613,9 +613,13 @@
     }
     .inv-nav-btn:hover, .inv-nav-btn.active { background: rgba(255,255,255,0.2); }
     .inv-nav-menu {
-      display: none; position: absolute; left: 0; top: calc(100% + 4px); min-width: 210px;
+      display: none; position: absolute; left: 0; top: 100%; min-width: 220px;
       background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 6px;
+      margin-top: 2px;
       box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18); z-index: 60;
+    }
+    .inv-nav-menu::before {
+      content: ""; position: absolute; left: 0; right: 0; top: -10px; height: 12px;
     }
     .inv-nav-group:hover .inv-nav-menu, .inv-nav-group.open .inv-nav-menu { display: block; }
     .inv-nav-item {
@@ -1652,16 +1656,16 @@
     <div id="tab-inventory" class="panel">
       <!-- BizPOS Top Sub-Nav Bar -->
       <div class="inv-subnav">
-        <div class="inv-nav-group">
-          <button type="button" class="inv-nav-btn active" id="inv-nav-goods" onclick="switchInvView('products')">📦 Hàng hóa ▾</button>
+        <div class="inv-nav-group" id="inv-grp-goods">
+          <button type="button" class="inv-nav-btn active" id="inv-nav-goods" onclick="toggleInvNavGroup(event, 'inv-grp-goods')">📦 Hàng hóa ▾</button>
           <div class="inv-nav-menu">
             <button type="button" class="inv-nav-item active" data-inv-view="products" onclick="switchInvView('products')">Danh sách hàng hóa</button>
             <button type="button" class="inv-nav-item" data-inv-view="pricing" onclick="switchInvView('pricing')">Thiết lập giá</button>
             <button type="button" class="inv-nav-item" data-inv-view="categories" onclick="switchInvView('categories')">Nhóm hàng</button>
           </div>
         </div>
-        <div class="inv-nav-group">
-          <button type="button" class="inv-nav-btn" id="inv-nav-purchase" onclick="switchInvView('imports')">🛒 Mua hàng ▾</button>
+        <div class="inv-nav-group" id="inv-grp-purchase">
+          <button type="button" class="inv-nav-btn" id="inv-nav-purchase" onclick="toggleInvNavGroup(event, 'inv-grp-purchase')">🛒 Mua hàng ▾</button>
           <div class="inv-nav-menu">
             <button type="button" class="inv-nav-item" data-inv-view="imports" onclick="switchInvView('imports')">Nhập hàng (HĐ đầu vào)</button>
             <button type="button" class="inv-nav-item" data-inv-view="adjustments" onclick="switchInvView('adjustments')">Kiểm kho &amp; Hao hụt</button>
@@ -6424,7 +6428,22 @@
       }
     }
 
+    function toggleInvNavGroup(e, grpId) {
+      e.stopPropagation();
+      const target = document.getElementById(grpId);
+      const wasOpen = target?.classList.contains("open");
+      document.querySelectorAll(".inv-nav-group.open").forEach(g => g.classList.remove("open"));
+      if (target && !wasOpen) target.classList.add("open");
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".inv-nav-group")) {
+        document.querySelectorAll(".inv-nav-group.open").forEach(g => g.classList.remove("open"));
+      }
+    });
+
     function switchInvView(view) {
+      document.querySelectorAll(".inv-nav-group.open").forEach(g => g.classList.remove("open"));
       _invActiveView = view;
       document.querySelectorAll(".inv-nav-item").forEach(b => b.classList.toggle("active", b.dataset.invView === view));
       document.getElementById("inv-nav-goods")?.classList.toggle("active", ["products", "pricing", "categories"].includes(view));
