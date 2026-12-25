@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v77"
+APP_VERSION = "2026-12-25-v78"
 
 from db import (
     BASE_DIR,
@@ -69,6 +69,18 @@ from exporter import (
     export_customer_all_excel_bytes,
     export_supplier_all_excel_bytes,
     export_party_detail_excel_bytes,
+)
+from inventory import (
+    init_inventory_schema,
+    sync_products_from_invoices,
+    get_inventory_summary,
+    get_product_stock_card,
+    update_inventory_product,
+    merge_inventory_products,
+    set_opening_stock,
+    add_inventory_adjustment,
+    delete_inventory_adjustment,
+    export_inventory_excel_bytes,
 )
 
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -304,6 +316,52 @@ class AppHandler(BaseHTTPRequestHandler):
                     data,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     filename=f"Bao_Cao_Doi_Chieu_Cong_No{suffix}.xlsx",
+                )
+            if path == "/api/inventory/summary":
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                inc_un = qs.get("include_untracked", ["false"])[0].lower() == "true"
+                inc_op = qs.get("include_opening", ["true"])[0].lower() != "false"
+                return self._send_json(
+                    get_inventory_summary(
+                        year=yr,
+                        date_from=d_from,
+                        date_to=d_to,
+                        include_untracked=inc_un,
+                        include_opening=inc_op,
+                    )
+                )
+            if path.startswith("/api/inventory/card/"):
+                pid = int(path.split("/")[-1])
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                inc_op = qs.get("include_opening", ["true"])[0].lower() != "false"
+                return self._send_json(
+                    get_product_stock_card(
+                        pid,
+                        year=yr,
+                        date_from=d_from,
+                        date_to=d_to,
+                        include_opening=inc_op,
+                    )
+                )
+            if path == "/api/inventory/export":
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                inc_op = qs.get("include_opening", ["true"])[0].lower() != "false"
+                data, fname = export_inventory_excel_bytes(
+                    year=yr,
+                    date_from=d_from,
+                    date_to=d_to,
+                    include_opening=inc_op,
+                )
+                return self._send_bytes(
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=fname,
                 )
             if path == "/api/export/customers-excel":
                 yr = qs.get("year", [""])[0].strip()
@@ -885,6 +943,59 @@ class AppHandler(BaseHTTPRequestHandler):
                 res = consolidate_retail_customers(cutoff_date=cutoff)
                 return self._send_json(res)
 
+            if path == "/api/inventory/sync":
+                return self._send_json(sync_products_from_invoices())
+
+            if path == "/api/inventory/product/update":
+                body = self._read_json_body()
+                return self._send_json(
+                    update_inventory_product(
+                        product_id=int(body["product_id"]),
+                        canonical_name=str(body.get("canonical_name") or ""),
+                        sku=str(body.get("sku") or ""),
+                        base_unit=str(body.get("base_unit") or ""),
+                        category=str(body.get("category") or "Hàng hóa"),
+                        track_stock=1 if body.get("track_stock", True) else 0,
+                        min_stock=float(body.get("min_stock") or 0),
+                        note=str(body.get("note") or ""),
+                    )
+                )
+
+            if path == "/api/inventory/product/merge":
+                body = self._read_json_body()
+                return self._send_json(
+                    merge_inventory_products(
+                        source_product_id=int(body["source_product_id"]),
+                        target_product_id=int(body["target_product_id"]),
+                        conversion_factor=float(body.get("conversion_factor") or 1.0),
+                    )
+                )
+
+            if path == "/api/inventory/opening":
+                body = self._read_json_body()
+                return self._send_json(
+                    set_opening_stock(
+                        product_id=int(body["product_id"]),
+                        fiscal_year=str(body.get("fiscal_year") or "2026"),
+                        opening_qty=float(body.get("opening_qty") or 0),
+                        opening_value=int(body.get("opening_value") or 0),
+                        note=str(body.get("note") or ""),
+                    )
+                )
+
+            if path == "/api/inventory/adjustment":
+                body = self._read_json_body()
+                return self._send_json(
+                    add_inventory_adjustment(
+                        product_id=int(body["product_id"]),
+                        adj_date=str(body.get("adj_date") or ""),
+                        adj_type=str(body.get("adj_type") or "audit"),
+                        qty_delta=float(body.get("qty_delta") or 0),
+                        unit_cost=float(body.get("unit_cost") or 0),
+                        note=str(body.get("note") or ""),
+                    )
+                )
+
             if path == "/api/ledger/manual-payment":
                 body = self._read_json_body()
                 cid = int(body["customer_id"])
@@ -967,6 +1078,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 with get_conn() as conn:
                     conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
                 return self._send_json({"ok": True})
+
+            if path.startswith("/api/inventory/adjustment/"):
+                aid = int(path.split("/")[-1])
+                return self._send_json(delete_inventory_adjustment(aid))
 
             if path.startswith("/api/exclusions/"):
                 eid = int(path.split("/")[-1])
@@ -1599,6 +1714,8 @@ def _run_startup_retail_consolidation():
 
 def main():
     init_db()
+    with get_conn() as _conn:
+        init_inventory_schema(_conn)
     _run_startup_retail_consolidation()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))

@@ -1,0 +1,845 @@
+import io
+import re
+from typing import Any
+
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from db import (
+    VALID_INV_I_STATUS_SQL,
+    get_conn,
+    normalize_nfc,
+    normalize_text,
+    now_iso,
+)
+
+NON_STOCK_KEYWORDS = (
+    "PHAN MEM",
+    "CHU KY SO",
+    "GOI BAC",
+    "TUYEN DUNG",
+    "PHI VAN CHUYEN",
+    "CUOC VAN CHUYEN",
+    "CUOC XE",
+    "DICH VU VAN TAI",
+    "PHI DICH VU",
+    "HOA DON DIEN TU",
+    "THUE KHO",
+    "TIEN DIEN",
+    "TIEN NUOC",
+    "INTERNET",
+    "VIEN THONG",
+    "QUANG CAO",
+    "MARKETING",
+)
+
+
+def init_inventory_schema(conn) -> None:
+    """Create isolated inventory tables (inv_*) so this module can be extracted standalone later."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS inv_products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sku TEXT DEFAULT '',
+            canonical_name TEXT NOT NULL,
+            normalized_name TEXT NOT NULL,
+            base_unit TEXT DEFAULT '',
+            category TEXT DEFAULT 'Hàng hóa',
+            track_stock INTEGER NOT NULL DEFAULT 1,
+            min_stock REAL NOT NULL DEFAULT 0,
+            note TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inv_prod_norm ON inv_products(normalized_name);
+
+        CREATE TABLE IF NOT EXISTS inv_product_aliases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES inv_products(id) ON DELETE CASCADE,
+            raw_item_name TEXT NOT NULL,
+            normalized_raw TEXT NOT NULL UNIQUE,
+            raw_unit TEXT DEFAULT '',
+            conversion_factor REAL NOT NULL DEFAULT 1.0,
+            note TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inv_alias_prod ON inv_product_aliases(product_id);
+        CREATE INDEX IF NOT EXISTS idx_inv_alias_norm ON inv_product_aliases(normalized_raw);
+
+        CREATE TABLE IF NOT EXISTS inv_opening_stock (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES inv_products(id) ON DELETE CASCADE,
+            fiscal_year TEXT NOT NULL,
+            opening_qty REAL NOT NULL DEFAULT 0,
+            opening_value INTEGER NOT NULL DEFAULT 0,
+            opening_date TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(product_id, fiscal_year)
+        );
+
+        CREATE TABLE IF NOT EXISTS inv_adjustments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES inv_products(id) ON DELETE CASCADE,
+            adj_date TEXT NOT NULL,
+            adj_type TEXT NOT NULL DEFAULT 'audit',
+            qty_delta REAL NOT NULL DEFAULT 0,
+            unit_cost REAL NOT NULL DEFAULT 0,
+            total_value INTEGER NOT NULL DEFAULT 0,
+            note TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inv_adj_prod_date ON inv_adjustments(product_id, adj_date);
+        """
+    )
+
+
+def _is_likely_service_item(item_name: str) -> bool:
+    norm = normalize_text(item_name)
+    return any(k in norm for k in NON_STOCK_KEYWORDS)
+
+
+def _norm_unit(u: str | None) -> str:
+    s = normalize_nfc(u).strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low in ("kg", "kgs", "kilogram"):
+        return "Kg"
+    if low in ("thung", "thùng"):
+        return "Thùng"
+    if low in ("goi", "gói"):
+        return "Gói"
+    if low in ("khay",):
+        return "Khay"
+    if low in ("tui", "túi"):
+        return "Túi"
+    if low in ("hop", "hộp"):
+        return "Hộp"
+    if low in ("con",):
+        return "Con"
+    if low in ("cai", "cái"):
+        return "Cái"
+    return s
+
+
+def sync_products_from_invoices() -> dict[str, Any]:
+    """Scan invoice_items and auto-create inv_products + inv_product_aliases for any unmapped item names."""
+    created_products = 0
+    created_aliases = 0
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        alias_map = {
+            r["normalized_raw"]: r["product_id"]
+            for r in conn.execute("SELECT normalized_raw, product_id FROM inv_product_aliases").fetchall()
+        }
+        prod_by_norm = {
+            r["normalized_name"]: r["id"]
+            for r in conn.execute("SELECT id, normalized_name FROM inv_products").fetchall()
+        }
+        next_sku_num = conn.execute("SELECT COUNT(*) FROM inv_products").fetchone()[0] + 1
+
+        rows = conn.execute(
+            f"""
+            SELECT it.item_name, it.unit, COUNT(*) AS cnt
+            FROM invoice_items it
+            JOIN invoices i ON i.id = it.invoice_id
+            WHERE COALESCE(it.item_name, '') != ''
+              AND {VALID_INV_I_STATUS_SQL}
+            GROUP BY it.item_name, it.unit
+            ORDER BY cnt DESC
+            """
+        ).fetchall()
+
+        ts = now_iso()
+        for r in rows:
+            raw_name = normalize_nfc(r["item_name"]).strip()
+            norm_raw = normalize_text(raw_name)
+            if not norm_raw or norm_raw in alias_map:
+                continue
+            unit = _norm_unit(r["unit"])
+            pid = prod_by_norm.get(norm_raw)
+            if pid is None:
+                is_svc = _is_likely_service_item(raw_name)
+                sku = f"HH-{next_sku_num:04d}" if not is_svc else f"DV-{next_sku_num:04d}"
+                next_sku_num += 1
+                cur = conn.execute(
+                    """
+                    INSERT INTO inv_products (sku, canonical_name, normalized_name, base_unit, category, track_stock, min_stock, note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 0, '', ?)
+                    """,
+                    (
+                        sku,
+                        raw_name,
+                        norm_raw,
+                        unit,
+                        "Dịch vụ / Chi phí" if is_svc else "Hàng hóa",
+                        0 if is_svc else 1,
+                        ts,
+                    ),
+                )
+                pid = cur.lastrowid
+                prod_by_norm[norm_raw] = pid
+                created_products += 1
+
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO inv_product_aliases (product_id, raw_item_name, normalized_raw, raw_unit, conversion_factor, note, created_at)
+                VALUES (?, ?, ?, ?, 1.0, '', ?)
+                """,
+                (pid, raw_name, norm_raw, unit, ts),
+            )
+            alias_map[norm_raw] = pid
+            created_aliases += 1
+
+    return {
+        "created_products": created_products,
+        "created_aliases": created_aliases,
+        "total_products": len(prod_by_norm),
+    }
+
+
+def _date_where(col: str, year: str, date_from: str, date_to: str) -> tuple[str, list[str]]:
+    sql = ""
+    params: list[str] = []
+    if date_from:
+        sql += f" AND {col} >= ?"
+        params.append(date_from)
+    if date_to:
+        sql += f" AND {col} <= ?"
+        params.append(date_to)
+    if not date_from and not date_to and year and year.isdigit():
+        sql += f" AND substr({col}, 1, 4) = ?"
+        params.append(year)
+    return sql, params
+
+
+def get_inventory_summary(
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    include_untracked: bool = False,
+    include_opening: bool = True,
+) -> dict[str, Any]:
+    """Compute Nhập - Xuất - Tồn summary across all inventory products."""
+    y = str(year or "").strip()
+    df = str(date_from or "").strip()
+    dt = str(date_to or "").strip()
+    opening_cutoff = df if df else (f"{y}-01-01" if (y and y.isdigit()) else "")
+
+    d_inv_sql, d_inv_p = _date_where("i.invoice_date", y, df, dt)
+    d_adj_sql, d_adj_p = _date_where("adj_date", y, df, dt)
+
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        products = conn.execute(
+            "SELECT * FROM inv_products ORDER BY track_stock DESC, canonical_name ASC"
+        ).fetchall()
+        aliases = conn.execute("SELECT * FROM inv_product_aliases ORDER BY id ASC").fetchall()
+
+        alias_lookup: dict[str, tuple[int, float]] = {}
+        aliases_by_pid: dict[int, list[dict[str, Any]]] = {}
+        for a in aliases:
+            alias_lookup[a["normalized_raw"]] = (a["product_id"], float(a["conversion_factor"] or 1.0))
+            aliases_by_pid.setdefault(a["product_id"], []).append(dict(a))
+
+        # Manual opening stock rows
+        op_year = y if (y and y.isdigit()) else (df[:4] if len(df) >= 4 else "")
+        manual_op: dict[int, tuple[float, int, str]] = {}
+        if op_year:
+            for r in conn.execute(
+                "SELECT product_id, opening_qty, opening_value, opening_date FROM inv_opening_stock WHERE fiscal_year = ?",
+                (op_year,),
+            ).fetchall():
+                manual_op[r["product_id"]] = (float(r["opening_qty"] or 0), int(r["opening_value"] or 0), r["opening_date"] or "")
+        else:
+            for r in conn.execute(
+                "SELECT product_id, opening_qty, opening_value, opening_date FROM inv_opening_stock ORDER BY fiscal_year ASC"
+            ).fetchall():
+                manual_op.setdefault(r["product_id"], (float(r["opening_qty"] or 0), int(r["opening_value"] or 0), r["opening_date"] or ""))
+
+        # Aggregate current period invoice_items
+        imp_qty: dict[int, float] = {}
+        imp_val: dict[int, int] = {}
+        exp_qty: dict[int, float] = {}
+        exp_val: dict[int, int] = {}
+        unmapped_count = 0
+
+        item_rows = conn.execute(
+            f"""
+            SELECT i.direction, i.invoice_date, it.item_name, it.quantity, it.amount, it.total_amount
+            FROM invoice_items it
+            JOIN invoices i ON i.id = it.invoice_id
+            WHERE COALESCE(it.item_name, '') != ''
+              AND COALESCE(i.ledger_status, 'posted') = 'posted'
+              AND {VALID_INV_I_STATUS_SQL}
+              {d_inv_sql}
+            """,
+            d_inv_p,
+        ).fetchall()
+
+        for r in item_rows:
+            nr = normalize_text(r["item_name"])
+            hit = alias_lookup.get(nr)
+            if not hit:
+                unmapped_count += 1
+                continue
+            pid, factor = hit
+            qty = float(r["quantity"] or 0.0) * factor
+            val = int(r["amount"] or r["total_amount"] or 0)
+            if (r["direction"] or "sale") == "purchase":
+                imp_qty[pid] = imp_qty.get(pid, 0.0) + qty
+                imp_val[pid] = imp_val.get(pid, 0) + val
+            else:
+                exp_qty[pid] = exp_qty.get(pid, 0.0) + qty
+                exp_val[pid] = exp_val.get(pid, 0) + val
+
+        # Prior period carryover if include_opening and opening_cutoff
+        pre_qty: dict[int, float] = {}
+        pre_val: dict[int, int] = {}
+        if include_opening and opening_cutoff:
+            pre_rows = conn.execute(
+                f"""
+                SELECT i.direction, it.item_name, it.quantity, it.amount, it.total_amount
+                FROM invoice_items it
+                JOIN invoices i ON i.id = it.invoice_id
+                WHERE COALESCE(it.item_name, '') != ''
+                  AND COALESCE(i.ledger_status, 'posted') = 'posted'
+                  AND {VALID_INV_I_STATUS_SQL}
+                  AND i.invoice_date < ?
+                """,
+                (opening_cutoff,),
+            ).fetchall()
+            for r in pre_rows:
+                hit = alias_lookup.get(normalize_text(r["item_name"]))
+                if not hit:
+                    continue
+                pid, factor = hit
+                qty = float(r["quantity"] or 0.0) * factor
+                val = int(r["amount"] or r["total_amount"] or 0)
+                if (r["direction"] or "sale") == "purchase":
+                    pre_qty[pid] = pre_qty.get(pid, 0.0) + qty
+                    pre_val[pid] = pre_val.get(pid, 0) + val
+                else:
+                    pre_qty[pid] = pre_qty.get(pid, 0.0) - qty
+                    pre_val[pid] = pre_val.get(pid, 0) - val
+
+            for r in conn.execute(
+                "SELECT product_id, SUM(qty_delta) AS q, SUM(total_value) AS v FROM inv_adjustments WHERE adj_date < ? GROUP BY product_id",
+                (opening_cutoff,),
+            ).fetchall():
+                pre_qty[r["product_id"]] = pre_qty.get(r["product_id"], 0.0) + float(r["q"] or 0.0)
+                pre_val[r["product_id"]] = pre_val.get(r["product_id"], 0) + int(r["v"] or 0)
+
+        # Current period adjustments
+        adj_qty: dict[int, float] = {}
+        adj_val: dict[int, int] = {}
+        for r in conn.execute(
+            f"SELECT product_id, SUM(qty_delta) AS q, SUM(total_value) AS v FROM inv_adjustments WHERE 1=1 {d_adj_sql} GROUP BY product_id",
+            d_adj_p,
+        ).fetchall():
+            adj_qty[r["product_id"]] = float(r["q"] or 0.0)
+            adj_val[r["product_id"]] = int(r["v"] or 0)
+
+        items_out: list[dict[str, Any]] = []
+        kpi_tracked = 0
+        kpi_negative = 0
+        kpi_total_imp_val = 0
+        kpi_total_exp_val = 0
+        kpi_total_stock_val = 0
+
+        for p in products:
+            pid = p["id"]
+            if not include_untracked and not p["track_stock"]:
+                continue
+
+            if pid in manual_op:
+                op_q, op_v, _ = manual_op[pid]
+            elif include_opening and opening_cutoff:
+                op_q = pre_qty.get(pid, 0.0)
+                op_v = max(0, pre_val.get(pid, 0))
+            else:
+                op_q, op_v = 0.0, 0
+
+            iq = imp_qty.get(pid, 0.0)
+            iv = imp_val.get(pid, 0)
+            eq = exp_qty.get(pid, 0.0)
+            ev = exp_val.get(pid, 0)
+            aq = adj_qty.get(pid, 0.0)
+            av = adj_val.get(pid, 0)
+
+            closing_q = round(op_q + iq - eq + aq, 3)
+
+            # Weighted average import unit cost (opening + imports)
+            cost_qty = (op_q if op_q > 0 else 0.0) + iq
+            cost_val = (op_v if op_v > 0 else 0) + iv
+            avg_cost = round(cost_val / cost_qty) if cost_qty > 0 else (round(ev / eq) if eq > 0 else 0)
+            closing_v = int(round(closing_q * avg_cost)) if closing_q > 0 and avg_cost > 0 else 0
+            est_cogs = int(round(eq * avg_cost)) if eq > 0 and avg_cost > 0 else 0
+            est_profit = (ev - est_cogs) if eq > 0 else 0
+
+            min_s = float(p["min_stock"] or 0.0)
+            if closing_q < -0.001:
+                st = "negative"
+            elif min_s > 0 and closing_q <= min_s:
+                st = "low"
+            elif abs(closing_q) <= 0.001:
+                st = "zero"
+            else:
+                st = "ok"
+
+            if p["track_stock"]:
+                kpi_tracked += 1
+                if st == "negative":
+                    kpi_negative += 1
+                kpi_total_imp_val += iv
+                kpi_total_exp_val += ev
+                kpi_total_stock_val += closing_v
+
+            items_out.append(
+                {
+                    "id": pid,
+                    "sku": p["sku"],
+                    "canonical_name": p["canonical_name"],
+                    "base_unit": p["base_unit"],
+                    "category": p["category"],
+                    "track_stock": int(p["track_stock"]),
+                    "min_stock": min_s,
+                    "note": p["note"],
+                    "alias_count": len(aliases_by_pid.get(pid, [])),
+                    "aliases": aliases_by_pid.get(pid, []),
+                    "opening_qty": round(op_q, 3),
+                    "opening_value": op_v,
+                    "import_qty": round(iq, 3),
+                    "import_value": iv,
+                    "export_qty": round(eq, 3),
+                    "export_value": ev,
+                    "adj_qty": round(aq, 3),
+                    "adj_value": av,
+                    "closing_qty": closing_q,
+                    "avg_unit_cost": avg_cost,
+                    "closing_value": closing_v,
+                    "est_cogs": est_cogs,
+                    "est_profit": est_profit,
+                    "stock_status": st,
+                }
+            )
+
+        # Sort: negative stock first, then highest activity/value
+        items_out.sort(
+            key=lambda x: (
+                0 if x["stock_status"] == "negative" else (1 if x["stock_status"] == "low" else 2),
+                -(x["import_value"] + x["export_value"] + abs(x["closing_value"])),
+            )
+        )
+
+    return {
+        "items": items_out,
+        "unmapped_item_rows": unmapped_count,
+        "kpi": {
+            "tracked_products": kpi_tracked,
+            "negative_stock_count": kpi_negative,
+            "total_import_value": kpi_total_imp_val,
+            "total_export_value": kpi_total_exp_val,
+            "total_closing_value": kpi_total_stock_val,
+        },
+    }
+
+
+def get_product_stock_card(
+    product_id: int,
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    include_opening: bool = True,
+) -> dict[str, Any]:
+    """Chronological stock card (Thẻ kho) for a single product."""
+    y = str(year or "").strip()
+    df = str(date_from or "").strip()
+    dt = str(date_to or "").strip()
+    opening_cutoff = df if df else (f"{y}-01-01" if (y and y.isdigit()) else "")
+    d_inv_sql, d_inv_p = _date_where("i.invoice_date", y, df, dt)
+    d_adj_sql, d_adj_p = _date_where("adj_date", y, df, dt)
+
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        prod = conn.execute("SELECT * FROM inv_products WHERE id = ?", (product_id,)).fetchone()
+        if not prod:
+            raise ValueError("Không tìm thấy mặt hàng.")
+
+        aliases = conn.execute(
+            "SELECT * FROM inv_product_aliases WHERE product_id = ? ORDER BY id ASC",
+            (product_id,),
+        ).fetchall()
+        norm_factors = {a["normalized_raw"]: float(a["conversion_factor"] or 1.0) for a in aliases}
+
+        # Opening stock
+        op_year = y if (y and y.isdigit()) else (df[:4] if len(df) >= 4 else "")
+        op_row = None
+        if op_year:
+            op_row = conn.execute(
+                "SELECT * FROM inv_opening_stock WHERE product_id = ? AND fiscal_year = ?",
+                (product_id, op_year),
+            ).fetchone()
+
+        opening_qty = 0.0
+        opening_val = 0
+        opening_note = ""
+        if op_row:
+            opening_qty = float(op_row["opening_qty"] or 0.0)
+            opening_val = int(op_row["opening_value"] or 0)
+            opening_note = op_row["note"] or f"Tồn đầu kỳ năm {op_year}"
+        elif include_opening and opening_cutoff:
+            for r in conn.execute(
+                f"""
+                SELECT i.direction, it.item_name, it.quantity, it.amount, it.total_amount
+                FROM invoice_items it
+                JOIN invoices i ON i.id = it.invoice_id
+                WHERE COALESCE(i.ledger_status, 'posted') = 'posted'
+                  AND {VALID_INV_I_STATUS_SQL}
+                  AND i.invoice_date < ?
+                """,
+                (opening_cutoff,),
+            ).fetchall():
+                fac = norm_factors.get(normalize_text(r["item_name"]))
+                if fac is None:
+                    continue
+                q = float(r["quantity"] or 0.0) * fac
+                v = int(r["amount"] or r["total_amount"] or 0)
+                if (r["direction"] or "sale") == "purchase":
+                    opening_qty += q
+                    opening_val += v
+                else:
+                    opening_qty -= q
+                    opening_val -= v
+            adj_pre = conn.execute(
+                "SELECT COALESCE(SUM(qty_delta), 0) AS q, COALESCE(SUM(total_value), 0) AS v FROM inv_adjustments WHERE product_id = ? AND adj_date < ?",
+                (product_id, opening_cutoff),
+            ).fetchone()
+            opening_qty += float(adj_pre["q"] or 0.0)
+            opening_val += int(adj_pre["v"] or 0)
+            if abs(opening_qty) > 0.001:
+                opening_note = f"Chuyển tồn từ trước {opening_cutoff}"
+
+        events: list[dict[str, Any]] = []
+        if abs(opening_qty) > 0.001 or opening_val != 0:
+            events.append(
+                {
+                    "sort_key": f"{opening_cutoff or '0000-00-00'} 00:00:00",
+                    "date": opening_cutoff,
+                    "kind": "opening",
+                    "ref": "TỒN ĐẦU",
+                    "partner": "",
+                    "raw_item_name": prod["canonical_name"],
+                    "raw_unit": prod["base_unit"],
+                    "qty_in": round(opening_qty, 3) if opening_qty > 0 else 0,
+                    "qty_out": round(abs(opening_qty), 3) if opening_qty < 0 else 0,
+                    "unit_price": round(opening_val / opening_qty) if opening_qty > 0 else 0,
+                    "value": opening_val,
+                    "note": opening_note,
+                }
+            )
+
+        rows = conn.execute(
+            f"""
+            SELECT i.id AS inv_id, i.direction, i.invoice_date, i.series, i.invoice_no,
+                   i.seller_name, i.buyer_name, it.item_name, it.unit, it.quantity, it.unit_price, it.amount, it.total_amount
+            FROM invoice_items it
+            JOIN invoices i ON i.id = it.invoice_id
+            WHERE COALESCE(i.ledger_status, 'posted') = 'posted'
+              AND {VALID_INV_I_STATUS_SQL}
+              {d_inv_sql}
+            ORDER BY i.invoice_date ASC, i.id ASC, it.line_no ASC
+            """,
+            d_inv_p,
+        ).fetchall()
+
+        for r in rows:
+            fac = norm_factors.get(normalize_text(r["item_name"]))
+            if fac is None:
+                continue
+            is_pur = (r["direction"] or "sale") == "purchase"
+            q = round(float(r["quantity"] or 0.0) * fac, 3)
+            val = int(r["amount"] or r["total_amount"] or 0)
+            events.append(
+                {
+                    "sort_key": f"{r['invoice_date']} {'01' if is_pur else '02'}:{r['inv_id']:08d}",
+                    "date": r["invoice_date"],
+                    "kind": "import" if is_pur else "export",
+                    "ref": f"{r['series']}-{r['invoice_no']}",
+                    "partner": (r["seller_name"] if is_pur else r["buyer_name"]) or "(Khách lẻ)",
+                    "raw_item_name": r["item_name"],
+                    "raw_unit": r["unit"] or prod["base_unit"],
+                    "conversion_factor": fac,
+                    "qty_in": q if is_pur else 0,
+                    "qty_out": 0 if is_pur else q,
+                    "unit_price": round(float(r["unit_price"] or 0.0)),
+                    "value": val,
+                    "note": f"Quy đổi ×{fac:g}" if fac != 1.0 else "",
+                }
+            )
+
+        for a in conn.execute(
+            f"SELECT * FROM inv_adjustments WHERE product_id = ? {d_adj_sql} ORDER BY adj_date ASC, id ASC",
+            [product_id, *d_adj_p],
+        ).fetchall():
+            qd = round(float(a["qty_delta"] or 0.0), 3)
+            events.append(
+                {
+                    "sort_key": f"{a['adj_date']} 03:{a['id']:08d}",
+                    "date": a["adj_date"],
+                    "kind": "adjustment",
+                    "adj_id": a["id"],
+                    "adj_type": a["adj_type"],
+                    "ref": f"ĐC-{a['id']}",
+                    "partner": a["adj_type"],
+                    "raw_item_name": prod["canonical_name"],
+                    "raw_unit": prod["base_unit"],
+                    "qty_in": qd if qd > 0 else 0,
+                    "qty_out": abs(qd) if qd < 0 else 0,
+                    "unit_price": round(float(a["unit_cost"] or 0.0)),
+                    "value": int(a["total_value"] or 0),
+                    "note": a["note"] or "",
+                }
+            )
+
+        events.sort(key=lambda e: e["sort_key"])
+        running = 0.0
+        for ev in events:
+            running = round(running + float(ev["qty_in"]) - float(ev["qty_out"]), 3)
+            ev["running_qty"] = running
+
+    return {
+        "product": dict(prod),
+        "aliases": [dict(a) for a in aliases],
+        "events": events,
+        "closing_qty": round(running, 3),
+    }
+
+
+def update_inventory_product(
+    product_id: int,
+    canonical_name: str,
+    sku: str = "",
+    base_unit: str = "",
+    category: str = "Hàng hóa",
+    track_stock: int = 1,
+    min_stock: float = 0.0,
+    note: str = "",
+) -> dict[str, Any]:
+    cname = normalize_nfc(canonical_name).strip()
+    if not cname:
+        raise ValueError("Tên hàng hóa không được trống.")
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        conn.execute(
+            """
+            UPDATE inv_products
+            SET sku = ?, canonical_name = ?, normalized_name = ?, base_unit = ?,
+                category = ?, track_stock = ?, min_stock = ?, note = ?
+            WHERE id = ?
+            """,
+            (
+                sku.strip(),
+                cname,
+                normalize_text(cname),
+                _norm_unit(base_unit),
+                category.strip() or "Hàng hóa",
+                1 if track_stock else 0,
+                float(min_stock or 0.0),
+                note.strip(),
+                product_id,
+            ),
+        )
+    return {"ok": True, "id": product_id}
+
+
+def merge_inventory_products(
+    source_product_id: int,
+    target_product_id: int,
+    conversion_factor: float = 1.0,
+) -> dict[str, Any]:
+    """Merge source_product into target_product (all aliases & adjustments move to target, applying conversion_factor)."""
+    if source_product_id == target_product_id:
+        raise ValueError("Không thể gộp cùng 1 mặt hàng.")
+    fac = float(conversion_factor or 1.0)
+    if fac <= 0:
+        raise ValueError("Hệ số quy đổi phải lớn hơn 0.")
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        src = conn.execute("SELECT * FROM inv_products WHERE id = ?", (source_product_id,)).fetchone()
+        tgt = conn.execute("SELECT * FROM inv_products WHERE id = ?", (target_product_id,)).fetchone()
+        if not src or not tgt:
+            raise ValueError("Không tìm thấy mặt hàng nguồn hoặc đích.")
+
+        conn.execute(
+            "UPDATE inv_product_aliases SET product_id = ?, conversion_factor = conversion_factor * ? WHERE product_id = ?",
+            (target_product_id, fac, source_product_id),
+        )
+        conn.execute(
+            "UPDATE inv_adjustments SET product_id = ?, qty_delta = qty_delta * ? WHERE product_id = ?",
+            (target_product_id, fac, source_product_id),
+        )
+        conn.execute("DELETE FROM inv_opening_stock WHERE product_id = ?", (source_product_id,))
+        conn.execute("DELETE FROM inv_products WHERE id = ?", (source_product_id,))
+    return {"ok": True, "source": src["canonical_name"], "target": tgt["canonical_name"], "conversion_factor": fac}
+
+
+def set_opening_stock(
+    product_id: int,
+    fiscal_year: str,
+    opening_qty: float,
+    opening_value: int = 0,
+    note: str = "",
+) -> dict[str, Any]:
+    fy = str(fiscal_year or "2026").strip()
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        conn.execute(
+            """
+            INSERT INTO inv_opening_stock (product_id, fiscal_year, opening_qty, opening_value, opening_date, note, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(product_id, fiscal_year) DO UPDATE SET
+              opening_qty = excluded.opening_qty,
+              opening_value = excluded.opening_value,
+              note = excluded.note,
+              updated_at = excluded.updated_at
+            """,
+            (product_id, fy, float(opening_qty or 0.0), int(opening_value or 0), f"{fy}-01-01", note.strip(), now_iso()),
+        )
+    return {"ok": True}
+
+
+def add_inventory_adjustment(
+    product_id: int,
+    adj_date: str,
+    adj_type: str,
+    qty_delta: float,
+    unit_cost: float = 0.0,
+    note: str = "",
+) -> dict[str, Any]:
+    q = float(qty_delta or 0.0)
+    uc = float(unit_cost or 0.0)
+    tot = int(round(abs(q) * uc)) * (1 if q >= 0 else -1)
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        cur = conn.execute(
+            """
+            INSERT INTO inv_adjustments (product_id, adj_date, adj_type, qty_delta, unit_cost, total_value, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (product_id, adj_date.strip(), adj_type.strip() or "audit", q, uc, tot, note.strip(), now_iso()),
+        )
+        return {"ok": True, "id": cur.lastrowid}
+
+
+def delete_inventory_adjustment(adj_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        cur = conn.execute("DELETE FROM inv_adjustments WHERE id = ?", (adj_id,))
+        return {"ok": cur.rowcount > 0}
+
+
+def export_inventory_excel_bytes(
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    include_opening: bool = True,
+) -> tuple[bytes, str]:
+    data = get_inventory_summary(
+        year=year,
+        date_from=date_from,
+        date_to=date_to,
+        include_untracked=False,
+        include_opening=include_opening,
+    )
+    items = data["items"]
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Tong_Hop_Nhap_Xuat_Ton"
+
+    thin = Side(style="thin", color="CBD5E1")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    hdr_fill = PatternFill("solid", fgColor="1E3A5F")
+    hdr_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    title_font = Font(name="Calibri", size=14, bold=True, color="0F172A")
+    data_font = Font(name="Calibri", size=11, color="0F172A")
+    neg_font = Font(name="Calibri", size=11, bold=True, color="B91C1C")
+    tot_fill = PatternFill("solid", fgColor="EFF6FF")
+    tot_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+
+    period_lbl = f"Từ {date_from} đến {date_to}" if (date_from or date_to) else (f"Năm {year}" if year else "Tất cả thời gian")
+    ws["A1"] = f"BÁO CÁO TỔNG HỢP NHẬP – XUẤT – TỒN KHO ({period_lbl})"
+    ws["A1"].font = title_font
+    ws.merge_cells("A1:L1")
+    ws.row_dimensions[1].height = 26
+
+    headers = [
+        "STT", "Mã hàng", "Tên hàng hóa chuẩn", "ĐVT",
+        "Tồn đầu kỳ (SL)", "Nhập trong kỳ (SL)", "Giá trị Nhập",
+        "Xuất trong kỳ (SL)", "Giá trị Xuất", "Điều chỉnh (SL)",
+        "Tồn cuối kỳ (SL)", "Giá trị Tồn ước tính",
+    ]
+    ws.append(headers)
+    for ci in range(1, 13):
+        c = ws.cell(2, ci)
+        c.fill = hdr_fill
+        c.font = hdr_font
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = border
+    ws.row_dimensions[2].height = 28
+
+    for idx, it in enumerate(items, start=1):
+        r = idx + 2
+        vals = [
+            idx, it["sku"], it["canonical_name"], it["base_unit"],
+            it["opening_qty"], it["import_qty"], it["import_value"],
+            it["export_qty"], it["export_value"], it["adj_qty"],
+            it["closing_qty"], it["closing_value"],
+        ]
+        for ci, v in enumerate(vals, start=1):
+            c = ws.cell(r, ci, v)
+            c.border = border
+            c.font = neg_font if (ci == 11 and it["closing_qty"] < 0) else data_font
+            if ci in (5, 6, 8, 10, 11):
+                c.number_format = "#,##0.###"
+                c.alignment = Alignment(horizontal="right", vertical="center")
+            elif ci in (7, 9, 12):
+                c.number_format = "#,##0"
+                c.alignment = Alignment(horizontal="right", vertical="center")
+            elif ci in (1, 2, 4):
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                c.alignment = Alignment(vertical="center", wrap_text=True)
+
+    tot_r = len(items) + 3
+    ws.cell(tot_r, 3, "TỔNG CỘNG")
+    for ci in (5, 6, 7, 8, 9, 10, 11, 12):
+        col_l = get_column_letter(ci)
+        ws.cell(tot_r, ci, f"=SUM({col_l}3:{col_l}{tot_r - 1})" if items else 0)
+    for ci in range(1, 13):
+        c = ws.cell(tot_r, ci)
+        c.fill = tot_fill
+        c.font = tot_font
+        c.border = border
+        if ci in (5, 6, 8, 10, 11):
+            c.number_format = "#,##0.###"
+            c.alignment = Alignment(horizontal="right", vertical="center")
+        elif ci in (7, 9, 12):
+            c.number_format = "#,##0"
+            c.alignment = Alignment(horizontal="right", vertical="center")
+
+    widths = {1: 7, 2: 12, 3: 44, 4: 10, 5: 15, 6: 16, 7: 18, 8: 16, 9: 18, 10: 15, 11: 16, 12: 20}
+    for ci, w in widths.items():
+        ws.column_dimensions[get_column_letter(ci)].width = w
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:L{max(2, tot_r - 1)}"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    slug = f"Nam_{year}" if year else "Tat_Ca"
+    return buf.getvalue(), f"Bao_Cao_Nhap_Xuat_Ton_{slug}.xlsx"
