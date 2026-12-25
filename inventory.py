@@ -727,7 +727,7 @@ def list_inventory_receipts(
     date_from: str = "",
     date_to: str = "",
 ) -> list[dict[str, Any]]:
-    """List invoice-backed import receipts (purchase) or export receipts (sale) for BizPOS Nhập hàng / Xuất bán views."""
+    """List ALL invoice-backed import receipts (purchase) or export receipts (sale), including those missing item details."""
     dir_val = "purchase" if direction == "purchase" else "sale"
     d_sql, d_p = _date_where("i.invoice_date", str(year or "").strip(), str(date_from or "").strip(), str(date_to or "").strip())
     with get_conn() as conn:
@@ -738,16 +738,15 @@ def list_inventory_receipts(
                    i.seller_name, i.buyer_name, i.total_amount, i.status,
                    COUNT(it.id) AS item_count,
                    COALESCE(SUM(it.quantity), 0) AS total_qty,
-                   GROUP_CONCAT(it.item_name, ' | ') AS items_preview
+                   COALESCE(GROUP_CONCAT(it.item_name, ' | '), '') AS items_preview
             FROM invoices i
-            JOIN invoice_items it ON it.invoice_id = i.id
+            LEFT JOIN invoice_items it ON it.invoice_id = i.id
             WHERE COALESCE(i.direction, 'sale') = ?
               AND COALESCE(i.ledger_status, 'posted') = 'posted'
               AND {VALID_INV_I_STATUS_SQL}
               {d_sql}
             GROUP BY i.id
             ORDER BY i.invoice_date DESC, i.id DESC
-            LIMIT 500
             """,
             [dir_val, *d_p],
         ).fetchall()
@@ -788,7 +787,7 @@ def get_supplier_import_history(
     date_from: str = "",
     date_to: str = "",
 ) -> dict[str, Any]:
-    """Return full purchase receipt history and product-level breakdown for a single supplier."""
+    """Return full purchase receipt history (including invoices without item details) and product-level breakdown for a single supplier."""
     sname = (supplier_name or "").strip()
     d_sql, d_p = _date_where("i.invoice_date", str(year or "").strip(), str(date_from or "").strip(), str(date_to or "").strip())
     with get_conn() as conn:
@@ -796,9 +795,9 @@ def get_supplier_import_history(
         rows = conn.execute(
             f"""
             SELECT i.id AS inv_id, i.series, i.invoice_no, i.invoice_date, i.total_amount,
-                   it.item_name, it.unit, it.quantity, it.unit_price, it.tax_rate, it.amount, it.total_amount AS line_total
+                   it.id AS item_id, it.item_name, it.unit, it.quantity, it.unit_price, it.tax_rate, it.amount, it.total_amount AS line_total
             FROM invoices i
-            JOIN invoice_items it ON it.invoice_id = i.id
+            LEFT JOIN invoice_items it ON it.invoice_id = i.id
             WHERE COALESCE(i.direction, 'sale') = 'purchase'
               AND COALESCE(i.ledger_status, 'posted') = 'posted'
               AND TRIM(COALESCE(i.seller_name, '')) = ?
@@ -811,6 +810,7 @@ def get_supplier_import_history(
 
         receipts_map: dict[int, dict[str, Any]] = {}
         products_map: dict[str, dict[str, Any]] = {}
+        missing_items_cnt = 0
         for r in rows:
             inv_id = r["inv_id"]
             if inv_id not in receipts_map:
@@ -822,6 +822,8 @@ def get_supplier_import_history(
                     "total_qty": 0.0,
                     "items": [],
                 }
+            if r["item_id"] is None or not (r["item_name"] or "").strip():
+                continue
             q = float(r["quantity"] or 0.0)
             lt = int(r["line_total"] or r["amount"] or 0)
             receipts_map[inv_id]["total_qty"] = round(receipts_map[inv_id]["total_qty"] + q, 3)
@@ -857,9 +859,11 @@ def get_supplier_import_history(
             pm["avg_price"] = round(pm["total_value"] / pm["total_qty"]) if pm["total_qty"] > 0 else pm["last_price"]
 
         receipts_list = list(receipts_map.values())
+        missing_items_cnt = sum(1 for rc in receipts_list if not rc["items"])
         return {
             "supplier_name": sname,
             "receipt_count": len(receipts_list),
+            "missing_items_count": missing_items_cnt,
             "total_qty": round(sum(r["total_qty"] for r in receipts_list), 3),
             "total_amount": sum(r["total_amount"] for r in receipts_list),
             "receipts": receipts_list,

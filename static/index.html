@@ -6822,7 +6822,7 @@
           <td class="num">${fmtMoney(totAmt)}</td>
           <td></td>
         </tr>`;
-      tbody.innerHTML = sumRow + filtered.map((r, i) => `
+      tbody.innerHTML = sumRow + filtered.slice(0, 500).map((r, i) => `
         <tr>
           <td class="stt">${i + 1}</td>
           <td style="white-space:nowrap;"><code>${esc(r.ref)}</code></td>
@@ -6834,7 +6834,7 @@
           <td class="num">${r.item_count}</td>
           <td class="num">${Number(r.total_qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
           <td class="num"><strong>${fmtMoney(r.total_amount)}</strong></td>
-          <td class="details-cell">${esc((r.items_preview || "").slice(0, 140))}${(r.items_preview || "").length > 140 ? "…" : ""}</td>
+          <td class="details-cell">${r.item_count > 0 ? `${esc((r.items_preview || "").slice(0, 140))}${(r.items_preview || "").length > 140 ? "…" : ""}` : `<span class="badge badge-warn">⚠️ Chưa có chi tiết hàng (nạp lại file HĐ chi tiết để bổ sung)</span>`}</td>
         </tr>`).join("");
     }
 
@@ -6871,8 +6871,12 @@
     }
 
     function switchSupHistTab(tab) {
-      document.getElementById("sup-hist-pane-receipts").style.display = tab === "receipts" ? "block" : "none";
-      document.getElementById("sup-hist-pane-products").style.display = tab === "products" ? "block" : "none";
+      const pRec = document.getElementById("sup-hist-pane-receipts");
+      const pProd = document.getElementById("sup-hist-pane-products");
+      pRec.style.display = tab === "receipts" ? "block" : "none";
+      pProd.style.display = tab === "products" ? "block" : "none";
+      if (pRec.nextElementSibling?.classList.contains("table-resize-bar")) pRec.nextElementSibling.style.display = tab === "receipts" ? "flex" : "none";
+      if (pProd.nextElementSibling?.classList.contains("table-resize-bar")) pProd.nextElementSibling.style.display = tab === "products" ? "flex" : "none";
       document.getElementById("btn-sup-hist-receipts").className = tab === "receipts" ? "btn btn-sm btn-primary" : "btn btn-sm";
       document.getElementById("btn-sup-hist-products").className = tab === "products" ? "btn btn-sm btn-primary" : "btn btn-sm";
     }
@@ -6891,12 +6895,13 @@
         <span class="badge badge-success">📦 ${(d.products || []).length} mặt hàng</span>
         <span class="badge badge-cyan">⚖️ Tổng SL: ${Number(d.total_qty || 0).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</span>
         <span class="badge badge-warn">💰 Tổng giá trị: ${fmtMoney(d.total_amount || 0)}</span>
+        ${d.missing_items_count ? `<span class="badge badge-danger">⚠️ ${d.missing_items_count} HĐ chưa có chi tiết hàng — nạp lại file HĐ chi tiết ở Tab 1 để bổ sung</span>` : ""}
       `;
       document.getElementById("tbody-sup-hist-receipts").innerHTML = (d.receipts || []).map(r => `
         <tr>
           <td style="white-space:nowrap;">${esc(fmtDateVN(r.invoice_date))}</td>
           <td style="white-space:nowrap;"><code>${esc(r.ref)}</code></td>
-          <td>${renderInvoiceItemsBoxHtml(r.items)}</td>
+          <td>${(r.items && r.items.length) ? renderInvoiceItemsBoxHtml(r.items) : `<span class="badge badge-warn">⚠️ Chưa có dòng hàng hóa chi tiết</span>`}</td>
           <td class="num">${Number(r.total_qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
           <td class="num"><strong>${fmtMoney(r.total_amount)}</strong></td>
         </tr>`).join("") || `<tr><td colspan="5" class="muted" style="text-align:center;padding:18px;">Chưa có phiếu nhập.</td></tr>`;
