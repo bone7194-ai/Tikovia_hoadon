@@ -1320,11 +1320,12 @@ def load_tracked_customer_whitelist() -> set[str]:
     return {x for x in wl if x}
 
 
-def consolidate_retail_customers(cutoff_date: str = "2026-07-01") -> dict:
+def consolidate_retail_customers(cutoff_date: str = "2026-07-05") -> dict:
     """
     Consolidate retail individual customers ('Cá nhân') NOT in the tracked whitelist into two buckets:
-      - date < cutoff_date  -> 'NGƯỜI MUA KHÔNG CUNG CẤP THÔNG TIN'
-      - date >= cutoff_date -> 'BÁN CHO NGƯỜI TIÊU DÙNG'
+      - date < cutoff_date  (<= 04/07/2026) -> 'NGƯỜI MUA KHÔNG CUNG CẤP THÔNG TIN'
+      - date >= cutoff_date (> 04/07/2026)  -> 'BÁN CHO NGƯỜI TIÊU DÙNG'
+    Also re-balances any existing rows between the two retail buckets if the cutoff date changed.
     Keeps all Công ty, Hộ kinh doanh, Nhà cung cấp, customers with tax_code, and whitelisted individuals intact.
     Creates a DB backup and logs an undoable action first.
     """
@@ -1345,6 +1346,38 @@ def consolidate_retail_customers(cutoff_date: str = "2026-07-01") -> dict:
             party_role="customer",
         )
         protected_ids = {pre_id, post_id}
+
+        # Re-balance any rows already in the 2 retail buckets according to cutoff_date
+        rebal_inv = (
+            conn.execute(
+                "UPDATE invoices SET customer_id = ? WHERE customer_id = ? AND COALESCE(direction, 'sale') = 'sale' AND COALESCE(invoice_date, '') < ?",
+                (pre_id, post_id, cutoff_date),
+            ).rowcount
+            + conn.execute(
+                "UPDATE invoices SET customer_id = ? WHERE customer_id = ? AND COALESCE(direction, 'sale') = 'sale' AND COALESCE(invoice_date, '') >= ?",
+                (post_id, pre_id, cutoff_date),
+            ).rowcount
+        )
+        rebal_bank = (
+            conn.execute(
+                "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND COALESCE(tx_date, '') < ?",
+                (pre_id, post_id, cutoff_date),
+            ).rowcount
+            + conn.execute(
+                "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND COALESCE(tx_date, '') >= ?",
+                (post_id, pre_id, cutoff_date),
+            ).rowcount
+        )
+        rebal_man = (
+            conn.execute(
+                "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND COALESCE(pay_date, '') < ?",
+                (pre_id, post_id, cutoff_date),
+            ).rowcount
+            + conn.execute(
+                "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND COALESCE(pay_date, '') >= ?",
+                (post_id, pre_id, cutoff_date),
+            ).rowcount
+        )
 
         # Never touch any party that has purchase invoices or opening_balances
         for r in conn.execute("SELECT DISTINCT customer_id FROM invoices WHERE COALESCE(direction, 'sale') = 'purchase' AND customer_id IS NOT NULL").fetchall():
@@ -1375,9 +1408,9 @@ def consolidate_retail_customers(cutoff_date: str = "2026-07-01") -> dict:
                 continue
             retail_cids.append((cid, cname))
 
-        inv_moved = 0
-        bank_moved = 0
-        man_moved = 0
+        inv_moved = rebal_inv
+        bank_moved = rebal_bank
+        man_moved = rebal_man
         alias_moved = 0
         cust_removed = 0
 

@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v73"
+APP_VERSION = "2026-12-25-v74"
 
 from db import (
     BASE_DIR,
@@ -881,7 +881,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
             if path == "/api/customers/consolidate-retail":
                 body = self._read_json_body()
-                cutoff = str(body.get("cutoff_date") or "2026-07-01").strip()
+                cutoff = str(body.get("cutoff_date") or "2026-07-05").strip()
                 res = consolidate_retail_customers(cutoff_date=cutoff)
                 return self._send_json(res)
 
