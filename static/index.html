@@ -2044,13 +2044,15 @@
       </div>
       <div class="modal-body">
         <input type="hidden" id="inv-merge-src-id" />
+        <input type="hidden" id="inv-merge-mode" value="push" />
         <div style="margin-bottom:10px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
-          <div class="muted">Mặt hàng đang chọn (sẽ được gộp vào mặt hàng chuẩn bên dưới):</div>
+          <div id="inv-merge-src-label" class="muted">Mặt hàng đang chọn (sẽ được gộp vào mặt hàng chuẩn bên dưới):</div>
           <div id="inv-merge-src-name" style="font-weight:700;margin-top:3px;"></div>
         </div>
-        <div class="form-group" style="margin-bottom:10px;">
-          <label>Gộp vào Mặt hàng chuẩn *</label>
-          <select id="inv-merge-target-id"></select>
+        <div class="form-group" style="margin-bottom:8px;">
+          <label id="inv-merge-target-label">Tìm &amp; chọn Mặt hàng chuẩn *</label>
+          <input type="text" id="inv-merge-search" placeholder="Gõ tên hàng hóa hoặc mã HH để tìm nhanh..." oninput="renderInvMergeOptions()" style="margin-bottom:6px;" />
+          <select id="inv-merge-target-id" size="7" style="width:100%;font-size:13px;padding:4px;"></select>
         </div>
         <div class="form-group">
           <label>Hệ số quy đổi ĐVT (VD: mua 1 Thùng = 15 Kg thì nhập 15; cùng ĐVT giữ 1)</label>
@@ -2988,12 +2990,16 @@
             const dupSamples = [...(d.duplicate_invoice_samples || []), ...(d.duplicate_bank_samples || [])];
             const sampleTxt = dupSamples.length ? `<div class="muted" style="margin-top:3px;">VD mã bị trùng đã bỏ qua: <code>${esc(dupSamples.slice(0, 6).join(", "))}${dupSamples.length > 6 ? "..." : ""}</code></div>` : "";
             if (totalDup > 0 && totalNew === 0) {
+              const backfillTxt = d.items_inserted
+                ? `<div style="margin-top:4px; color:#065f46; font-weight:600;">✅ Đã tự động cập nhật bổ sung <strong>${d.items_inserted}</strong> dòng hàng hóa cho <strong>${d.invoices_updated || 0}</strong> hóa đơn cũ!</div>`
+                : "";
               html += `<div style="padding:10px; background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
                 <div>⚠️ <strong>CẢNH BÁO TRÙNG DỮ LIỆU — ${esc(file.name)}</strong></div>
                 <div style="margin-top:3px;">Toàn bộ dữ liệu trong file này đã tồn tại trên hệ thống (trùng <strong>${invDup}</strong> HĐ, <strong>${bankDup}</strong> GD ngân hàng). Hệ thống đã <strong>tự động loại bỏ</strong>, không nạp trùng!</div>
+                ${backfillTxt}
                 ${sampleTxt}
               </div>`;
-              toast(`⚠️ File "${file.name}" trùng 100% dữ liệu (${totalDup} dòng) — đã tự bỏ qua!`, true);
+              toast(d.items_inserted ? `✅ ${file.name}: không nạp trùng, đã bổ sung ${d.items_inserted} dòng hàng hóa!` : `⚠️ File "${file.name}" trùng 100% dữ liệu (${totalDup} dòng) — đã tự bỏ qua!`, !d.items_inserted);
             } else if (totalDup > 0) {
               html += `<div style="padding:10px; background:#fffbeb; border:1px solid #f59e0b; border-radius:6px; margin-bottom:6px; font-size:12.5px;">
                 <div style="color:#b45309;">⚠️ <strong>PHÁT HIỆN DỮ LIỆU TRÙNG — ${esc(file.name)}</strong> (đã tự động bỏ qua <strong>${invDup}</strong> HĐ &amp; <strong>${bankDup}</strong> GD ngân hàng bị trùng, chỉ nạp phần chưa trùng)</div>
@@ -6993,7 +6999,8 @@
       setTaskStatus("Đang đồng bộ danh mục hàng hóa từ Hóa đơn Mua & Bán...");
       try {
         const res = await api("/api/inventory/sync", { method: "POST" });
-        toast(`✅ Đã đồng bộ: thêm mới ${res.created_products} mặt hàng (${res.created_aliases} tên hàng)!`);
+        const mergedTxt = res.auto_merged ? `, tự gộp ${res.auto_merged} mã trùng tên` : "";
+        toast(`✅ Đã đồng bộ: thêm mới ${res.created_products} mặt hàng (${res.created_aliases} tên hàng${mergedTxt})!`);
         await loadInventory();
         clearTaskStatus("✅ Đã đồng bộ kho hàng hóa");
       } catch (e) {
@@ -7011,7 +7018,10 @@
       const d = await api(`/api/inventory/card/${pid}?${qs.toString()}`);
       const p = d.product;
       document.getElementById("modal-inv-card-title").textContent = `📦 Thẻ Kho: ${p.canonical_name} (${p.sku} • ĐVT: ${p.base_unit || "—"})`;
-      document.getElementById("modal-inv-card-meta").innerHTML = `Các tên hàng đang gộp: ${(d.aliases || []).map(a => `<code>${esc(a.raw_item_name)}${a.conversion_factor != 1 ? " ×" + a.conversion_factor : ""}</code>`).join(" ")}`;
+      document.getElementById("modal-inv-card-meta").innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div>Các tên hàng đang gộp: ${(d.aliases || []).map(a => `<code>${esc(a.raw_item_name)}${a.conversion_factor != 1 ? " ×" + a.conversion_factor : ""}</code>`).join(" ")}</div>
+        <button class="btn btn-sm btn-primary" onclick="openInvPullMergeModal(${p.id})">🔗 Gộp thêm tên hàng nhập/bán vào mã này</button>
+      </div>`;
       const tbody = document.getElementById("tbody-inv-card");
       const fmtQ = (v) => Number(v || 0).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
       const kindLbl = { opening: '<span class="badge badge-info">Đầu kỳ</span>', import: '<span class="badge badge-success">Nhập mua</span>', export: '<span class="badge badge-cyan">Xuất bán</span>', adjustment: '<span class="badge badge-warn">Điều chỉnh</span>' };
@@ -7034,25 +7044,80 @@
       openModal("modal-inv-card");
     }
 
+    let _invMergeAnchorId = null;
+
+    function _invNormSearch(s) {
+      return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+    }
+
+    function renderInvMergeOptions() {
+      const anchorId = _invMergeAnchorId;
+      const anchor = _invItems.find(x => x.id === anchorId);
+      const q = _invNormSearch(document.getElementById("inv-merge-search")?.value || "").trim();
+      const anchorWords = anchor ? _invNormSearch(anchor.canonical_name).split(/[^a-z0-9]+/).filter(w => w.length >= 2) : [];
+      const scoreOf = (x) => {
+        const hay = _invNormSearch(`${x.sku} ${x.canonical_name}`);
+        let sc = 0;
+        for (const w of anchorWords) if (hay.includes(w)) sc += 2;
+        if (x.import_qty > 0 && anchor && anchor.import_qty === 0) sc += 1;
+        return sc;
+      };
+      let list = _invItems.filter(x => x.id !== anchorId);
+      if (q) {
+        const toks = q.split(/\s+/).filter(Boolean);
+        list = list.filter(x => {
+          const hay = _invNormSearch(`${x.sku} ${x.canonical_name} ${(x.aliases || []).map(a => a.raw_item_name).join(" ")}`);
+          return toks.every(t => hay.includes(t));
+        });
+      }
+      list.sort((a, b) => scoreOf(b) - scoreOf(a) || a.canonical_name.localeCompare(b.canonical_name));
+      const sel = document.getElementById("inv-merge-target-id");
+      sel.innerHTML = list.length
+        ? list.map(x => {
+            const io = `Nhập: ${Number(x.import_qty || 0).toLocaleString("vi-VN")} | Xuất: ${Number(x.export_qty || 0).toLocaleString("vi-VN")}`;
+            return `<option value="${x.id}">${esc(x.sku)} — ${esc(x.canonical_name)} (${esc(x.base_unit || "—")}) [${io}]</option>`;
+          }).join("")
+        : `<option value="">(Không tìm thấy mặt hàng phù hợp)</option>`;
+    }
+
     function openInvMergeModal(srcId) {
       const src = _invItems.find(x => x.id === srcId);
       if (!src) return;
+      _invMergeAnchorId = srcId;
       document.getElementById("inv-merge-src-id").value = String(srcId);
+      document.getElementById("inv-merge-mode").value = "push";
+      document.getElementById("inv-merge-src-label").textContent = "Mặt hàng đang chọn (sẽ được gộp vào mặt hàng chuẩn bên dưới):";
+      document.getElementById("inv-merge-target-label").textContent = "Tìm & chọn Mặt hàng chuẩn cần gộp vào *";
       document.getElementById("inv-merge-src-name").textContent = `${src.sku} — ${src.canonical_name} (ĐVT: ${src.base_unit || "—"})`;
       document.getElementById("inv-merge-factor").value = "1";
-      const sel = document.getElementById("inv-merge-target-id");
-      sel.innerHTML = _invItems
-        .filter(x => x.id !== srcId)
-        .map(x => `<option value="${x.id}">${esc(x.sku)} — ${esc(x.canonical_name)} (${esc(x.base_unit || "—")})</option>`)
-        .join("");
+      document.getElementById("inv-merge-search").value = "";
+      renderInvMergeOptions();
+      openModal("modal-inv-merge");
+    }
+
+    function openInvPullMergeModal(targetId) {
+      const tgt = _invItems.find(x => x.id === targetId);
+      if (!tgt) return;
+      _invMergeAnchorId = targetId;
+      document.getElementById("inv-merge-src-id").value = String(targetId);
+      document.getElementById("inv-merge-mode").value = "pull";
+      document.getElementById("inv-merge-src-label").textContent = "Mặt hàng chuẩn đang giữ lại (Thẻ Kho hiện tại):";
+      document.getElementById("inv-merge-target-label").textContent = "Tìm & chọn Tên hàng trên HĐ nhập/bán muốn gộp VÀO mã này *";
+      document.getElementById("inv-merge-src-name").textContent = `${tgt.sku} — ${tgt.canonical_name} (ĐVT: ${tgt.base_unit || "—"})`;
+      document.getElementById("inv-merge-factor").value = "1";
+      document.getElementById("inv-merge-search").value = "";
+      renderInvMergeOptions();
       openModal("modal-inv-merge");
     }
 
     async function submitInvMerge() {
-      const srcId = Number(document.getElementById("inv-merge-src-id").value);
-      const tgtId = Number(document.getElementById("inv-merge-target-id").value);
+      const anchorId = Number(document.getElementById("inv-merge-src-id").value);
+      const pickedId = Number(document.getElementById("inv-merge-target-id").value);
+      const mode = document.getElementById("inv-merge-mode")?.value || "push";
       const fac = Number(document.getElementById("inv-merge-factor").value || 1);
-      if (!tgtId) return alert("Chọn mặt hàng chuẩn cần gộp vào.");
+      if (!pickedId) return alert("Vui lòng chọn mặt hàng cần gộp.");
+      const srcId = mode === "pull" ? pickedId : anchorId;
+      const tgtId = mode === "pull" ? anchorId : pickedId;
       await api("/api/inventory/product/merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -7061,6 +7126,9 @@
       closeModal("modal-inv-merge");
       toast("✅ Đã gộp tên hàng hóa thành công!");
       await loadInventory();
+      if (mode === "pull" && document.getElementById("modal-inv-card")?.classList.contains("open")) {
+        await openInvCardModal(tgtId);
+      }
     }
 
     function openInvEditModal(pid) {
