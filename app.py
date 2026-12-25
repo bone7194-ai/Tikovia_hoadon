@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-23-v72"
+APP_VERSION = "2026-12-25-v73"
 
 from db import (
     BASE_DIR,
@@ -45,6 +45,7 @@ from db import (
     list_exclusion_rules,
     add_exclusion_rule,
     apply_exclusion_rules,
+    consolidate_retail_customers,
     now_iso,
 )
 from parsers import (
@@ -877,6 +878,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 with get_conn() as conn:
                     resolved = resolve_bank_customers(conn)
                 return self._send_json({"import": imp, "resolved_transactions": resolved})
+
+            if path == "/api/customers/consolidate-retail":
+                body = self._read_json_body()
+                cutoff = str(body.get("cutoff_date") or "2026-07-01").strip()
+                res = consolidate_retail_customers(cutoff_date=cutoff)
+                return self._send_json(res)
 
             if path == "/api/ledger/manual-payment":
                 body = self._read_json_body()

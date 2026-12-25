@@ -1286,3 +1286,174 @@ def add_exclusion_rule(rule_type: str, pattern: str, note: str = "") -> dict:
         )
         applied = apply_exclusion_rules(conn)
     return {"applied_count": applied}
+
+
+def load_tracked_customer_whitelist() -> set[str]:
+    """Load normalized canonical names & aliases from DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx (Sheet CÔNG TY)."""
+    wl: set[str] = {
+        normalize_text("NGƯỜI MUA KHÔNG CUNG CẤP THÔNG TIN"),
+        normalize_text("BÁN CHO NGƯỜI TIÊU DÙNG"),
+    }
+    target = os.path.join(BASE_DIR, "DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx")
+    if not os.path.isfile(target):
+        return wl
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(target, data_only=True, read_only=True)
+        if "CÔNG TY" in wb.sheetnames:
+            ws = wb["CÔNG TY"]
+            for r in ws.iter_rows(min_row=1, values_only=True):
+                if len(r) >= 2 and r[1]:
+                    cname = str(r[1]).strip()
+                    if cname and cname != "Tên HKD / Công ty chuẩn" and "DANH SÁCH" not in cname.upper() and "CHI TIẾT" not in cname.upper():
+                        wl.add(normalize_text(cname))
+                        cb = core_business_name(cname)
+                        if cb:
+                            wl.add(cb)
+                if len(r) >= 3 and r[2]:
+                    al = str(r[2]).strip()
+                    if al and al != "Tên Cá nhân / Tài khoản chuyển khoản thực tế":
+                        wl.add(normalize_text(al))
+        wb.close()
+    except Exception:
+        pass
+    return {x for x in wl if x}
+
+
+def consolidate_retail_customers(cutoff_date: str = "2026-07-01") -> dict:
+    """
+    Consolidate retail individual customers ('Cá nhân') NOT in the tracked whitelist into two buckets:
+      - date < cutoff_date  -> 'NGƯỜI MUA KHÔNG CUNG CẤP THÔNG TIN'
+      - date >= cutoff_date -> 'BÁN CHO NGƯỜI TIÊU DÙNG'
+    Keeps all Công ty, Hộ kinh doanh, Nhà cung cấp, customers with tax_code, and whitelisted individuals intact.
+    Creates a DB backup and logs an undoable action first.
+    """
+    bpath = create_db_backup("pre_consolidate_retail", force=True)
+    whitelist = load_tracked_customer_whitelist()
+
+    with get_conn() as conn:
+        pre_id = find_or_create_customer(
+            conn,
+            canonical_name="NGƯỜI MUA KHÔNG CUNG CẤP THÔNG TIN",
+            customer_type="Khách lẻ",
+            party_role="customer",
+        )
+        post_id = find_or_create_customer(
+            conn,
+            canonical_name="BÁN CHO NGƯỜI TIÊU DÙNG",
+            customer_type="Khách lẻ",
+            party_role="customer",
+        )
+        protected_ids = {pre_id, post_id}
+
+        # Never touch any party that has purchase invoices or opening_balances
+        for r in conn.execute("SELECT DISTINCT customer_id FROM invoices WHERE COALESCE(direction, 'sale') = 'purchase' AND customer_id IS NOT NULL").fetchall():
+            protected_ids.add(r[0])
+        for r in conn.execute("SELECT DISTINCT customer_id FROM opening_balances WHERE customer_id IS NOT NULL").fetchall():
+            protected_ids.add(r[0])
+
+        customers = conn.execute(
+            "SELECT id, canonical_name, normalized_name, tax_code, COALESCE(party_role, 'customer') AS party_role FROM customers"
+        ).fetchall()
+
+        retail_cids: list[tuple[int, str]] = []
+        for c in customers:
+            cid = c["id"]
+            if cid in protected_ids:
+                continue
+            if c["party_role"] in ("supplier", "both"):
+                continue
+            if (c["tax_code"] or "").strip():
+                continue
+            cname = (c["canonical_name"] or "").strip()
+            pkind = classify_party_kind(cname, c["tax_code"], direction="sale")
+            if pkind in ("Công ty", "Hộ kinh doanh", "Nhà cung cấp"):
+                continue
+            nk = normalize_text(cname)
+            cb = core_business_name(cname)
+            if nk in whitelist or (cb and cb in whitelist):
+                continue
+            retail_cids.append((cid, cname))
+
+        inv_moved = 0
+        bank_moved = 0
+        man_moved = 0
+        alias_moved = 0
+        cust_removed = 0
+
+        for cid, cname in retail_cids:
+            # 1) Move sales invoices by invoice_date
+            c1 = conn.execute(
+                "UPDATE invoices SET customer_id = ? WHERE customer_id = ? AND COALESCE(direction, 'sale') = 'sale' AND COALESCE(invoice_date, '') < ?",
+                (pre_id, cid, cutoff_date),
+            )
+            c2 = conn.execute(
+                "UPDATE invoices SET customer_id = ? WHERE customer_id = ? AND COALESCE(direction, 'sale') = 'sale' AND COALESCE(invoice_date, '') >= ?",
+                (post_id, cid, cutoff_date),
+            )
+            inv_moved += c1.rowcount + c2.rowcount
+
+            # 2) Move bank transactions by tx_date
+            b1 = conn.execute(
+                "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND COALESCE(tx_date, '') < ?",
+                (pre_id, cid, cutoff_date),
+            )
+            b2 = conn.execute(
+                "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND COALESCE(tx_date, '') >= ?",
+                (post_id, cid, cutoff_date),
+            )
+            bank_moved += b1.rowcount + b2.rowcount
+
+            # 3) Move manual payments by pay_date
+            m1 = conn.execute(
+                "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND COALESCE(pay_date, '') < ?",
+                (pre_id, cid, cutoff_date),
+            )
+            m2 = conn.execute(
+                "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND COALESCE(pay_date, '') >= ?",
+                (post_id, cid, cutoff_date),
+            )
+            man_moved += m1.rowcount + m2.rowcount
+
+            # 4) Move aliases to BÁN CHO NGƯỜI TIÊU DÙNG with clear note (matching user's screenshot)
+            old_aliases = conn.execute(
+                "SELECT id, alias_name, bank_account, bank_name, keyword, note FROM customer_aliases WHERE customer_id = ?",
+                (cid,),
+            ).fetchall()
+            for al in old_aliases:
+                al_name = (al["alias_name"] or cname).strip()
+                al_note = (al["note"] or "").strip() or f"BÁN CHO NGƯỜI TIÊU DÙNG-{al_name}"
+                add_or_update_alias(
+                    conn,
+                    customer_id=post_id,
+                    alias_name=al_name,
+                    bank_account=al["bank_account"] or "",
+                    bank_name=al["bank_name"] or "",
+                    keyword=al["keyword"] or "",
+                    note=al_note,
+                )
+                alias_moved += 1
+            conn.execute("DELETE FROM customer_aliases WHERE customer_id = ?", (cid,))
+
+            # 5) Delete now-empty individual customer row
+            conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+            cust_removed += 1
+
+        if bpath and cust_removed > 0:
+            log_action(
+                conn,
+                "consolidate_retail",
+                f"Gộp {cust_removed} KH cá nhân lẻ (mốc {cutoff_date})",
+                f"Chuyển {inv_moved} HĐ, {bank_moved} GD NH, {man_moved} phiếu thu về Người mua không cung cấp TT / Bán cho người tiêu dùng",
+                "db_backup",
+                {"filename": os.path.basename(bpath)},
+            )
+
+    return {
+        "customers_consolidated": cust_removed,
+        "invoices_moved": inv_moved,
+        "bank_tx_moved": bank_moved,
+        "manual_payments_moved": man_moved,
+        "aliases_moved": alias_moved,
+        "cutoff_date": cutoff_date,
+    }

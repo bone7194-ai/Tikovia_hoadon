@@ -944,6 +944,10 @@ def parse_uploaded_file(filename: str, data: bytes) -> dict[str, Any]:
             aname = get_cell(cust_cols, "alias")
             note = get_cell(cust_cols, "note")
             norm_c = normalize_text(cname)
+            joined_c = normalize_text(" ".join(str(c) for c in row))
+            if "DANH SACH CA NHAN LE" in joined_c or "TEN CA NHAN LE" in joined_c or "GOP TRUOC 01 07" in joined_c:
+                mode = None
+                continue
             if not cname or "TONG CONG" in norm_c or "CHI TIET TUNG" in norm_c:
                 continue
             customer_mappings_parsed.append(

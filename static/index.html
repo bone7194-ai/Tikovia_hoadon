@@ -1230,6 +1230,7 @@
         <div class="card-title" style="flex-wrap:wrap; gap:8px;">
           <span>💰 Sổ Công Nợ Khách Hàng (Chỉ tính dữ liệu Đã chốt — Phải thu Hóa đơn Bán ra)</span>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-warn" onclick="consolidateRetailCustomers()" title="Gộp các KH cá nhân lẻ ngoài danh sách công nợ: trước 01/07/2026 về Người mua không cung cấp TT, từ 01/07/2026 về Bán cho người tiêu dùng">🧹 Gộp KH cá nhân lẻ (mốc 01/07)</button>
             <button class="btn btn-sm btn-success" onclick="exportAllCustomersExcel()">📥 Xuất Excel Tổng KH</button>
             <button class="btn btn-sm btn-primary" onclick="openAddCustomerModal('customer')">+ Thêm Khách Hàng</button>
           </div>
@@ -1481,6 +1482,7 @@
         <div class="card-title">
           <span>Thêm Khách Hàng / Nhà Cung Cấp &amp; Gộp Tên Ngân Hàng ↔ Hóa Đơn</span>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-warn" onclick="consolidateRetailCustomers()" title="Gộp các KH cá nhân lẻ ngoài danh sách công nợ: trước 01/07/2026 về Người mua không cung cấp TT, từ 01/07/2026 về Bán cho người tiêu dùng">🧹 Gộp KH cá nhân lẻ (mốc 01/07)</button>
             <button class="btn btn-sm btn-success" onclick="loadCustomerExcel()">📥 Nạp từ file DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx</button>
             <button class="btn btn-sm" onclick="document.getElementById('custFileInput').click()">📂 Nhập từ file Excel khác</button>
             <input id="custFileInput" type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleFiles(this.files)" />
@@ -5853,6 +5855,31 @@
       });
       toast(`Đã chuyển ${txNo || txId} sang ${lbl}!`);
       await refreshAll();
+    }
+
+    async function consolidateRetailCustomers() {
+      const msg = [
+        "Gộp toàn bộ KH cá nhân lẻ NGOÀI danh sách công nợ chuẩn (giữ nguyên toàn bộ Công ty, Hộ KD, Nhà cung cấp và các KH riêng trong danh sách):",
+        "• Trước 01/07/2026 → NGƯỜI MUA KHÔNG CUNG CẤP THÔNG TIN",
+        "• Từ 01/07/2026 trở đi → BÁN CHO NGƯỜI TIÊU DÙNG",
+        "",
+        "(Hệ thống tự sao lưu trước khi chạy — có thể hoàn tác bất cứ lúc nào trong Lịch sử & Hoàn tác.)"
+      ].join("\n");
+      if (!confirm(msg)) return;
+      setTaskStatus("Đang gộp KH cá nhân lẻ theo mốc 01/07/2026...");
+      try {
+        const res = await api("/api/customers/consolidate-retail", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cutoff_date: "2026-07-01" }),
+        });
+        toast(`✅ Đã gộp ${res.customers_consolidated} KH cá nhân lẻ (${res.invoices_moved} HĐ, ${res.bank_tx_moved} GD NH)!`);
+        await refreshAll();
+        clearTaskStatus(`✅ Đã gộp xong ${res.customers_consolidated} KH cá nhân lẻ`);
+      } catch (e) {
+        clearTaskStatus("❌ Lỗi gộp KH cá nhân lẻ");
+        alert(e.message || "Lỗi gộp KH cá nhân lẻ");
+      }
     }
 
     function openAddCustomerModal(role = "customer") {
