@@ -135,7 +135,14 @@ def classify_party_kind(name: str | None, tax_code: str | None = "", direction: 
     norm = normalize_text(raw)
     if any(k in norm for k in ("HO KINH DOANH", "HKD")):
         return "Hộ kinh doanh"
-    if any(k in norm for k in ("CONG TY", "CTY", "TNHH", "CO PHAN", "DNTN", "CHI NHANH", "DOANH NGHIEP", "TRUNG TAM", "TRUONG")):
+    if any(
+        k in norm
+        for k in (
+            "CONG TY", "CTY", "TNHH", "CO PHAN", "DNTN", "CHI NHANH", "DOANH NGHIEP",
+            "TRUNG TAM", "TRUONG HOC", "TRUONG MAM NON", "TRUONG TIEU HOC",
+            "TRUONG THCS", "TRUONG THPT", "TRUONG DAI HOC", "TRUONG CAO DANG",
+        )
+    ):
         return "Công ty"
     if direction == "purchase":
         return "Nhà cung cấp"

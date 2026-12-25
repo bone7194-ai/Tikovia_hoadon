@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v76"
+APP_VERSION = "2026-12-25-v77"
 
 from db import (
     BASE_DIR,
@@ -1571,7 +1571,7 @@ def _open_browser(url: str):
 
 def _run_startup_retail_consolidation():
     """One-time automatic sync of DANH SÁCH KHÁCH HÀNG-GỘP TÊN.xlsx & retail consolidation (<= 04/07/2026 vs > 04/07/2026)."""
-    flag_key = "auto_retail_consolidated_20260705"
+    flag_key = "auto_retail_consolidated_20260705_v2"
     with get_conn() as conn:
         row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
         if row and row["value"] == "1":
