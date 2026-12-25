@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v83"
+APP_VERSION = "2026-12-25-v84"
 
 from db import (
     BASE_DIR,
@@ -112,6 +112,19 @@ def _load_auth_accounts() -> dict[str, str]:
 
 
 AUTH_ACCOUNTS = _load_auth_accounts()
+
+
+def _archive_uploaded_file(fname: str, raw: bytes) -> None:
+    """Persist uploaded Excel/CSV files in data/uploads/ so future parser upgrades can auto-reparse without re-uploading."""
+    try:
+        up_dir = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "uploads")
+        os.makedirs(up_dir, exist_ok=True)
+        safe_name = os.path.basename(fname or "upload.xlsx").replace("/", "_").replace("\\", "_")
+        if safe_name:
+            with open(os.path.join(up_dir, safe_name), "wb") as f:
+                f.write(raw)
+    except Exception:
+        pass
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -470,6 +483,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 fname = urllib.parse.unquote(self.headers.get("X-Filename", "upload.csv"))
+                _archive_uploaded_file(fname, raw)
                 force_dir = self.headers.get("X-Force-Direction", "").strip()
                 lstatus = self.headers.get("X-Ledger-Status", "draft").strip() or "draft"
                 res = import_parsed_data(fname, raw, force_direction=force_dir or None, ledger_status=lstatus)
@@ -490,6 +504,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 fname = urllib.parse.unquote(self.headers.get("X-Filename", "upload.xlsx"))
+                _archive_uploaded_file(fname, raw)
                 doc_type = self.headers.get("X-Doc-Type", "invoice")
                 header_row = int(self.headers.get("X-Header-Row", "0"))
                 col_map = json.loads(urllib.parse.unquote(self.headers.get("X-Col-Map", "{}")))
