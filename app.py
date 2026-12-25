@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v85"
+APP_VERSION = "2026-12-25-v86"
 
 from db import (
     BASE_DIR,
@@ -78,6 +78,7 @@ from inventory import (
     create_inventory_product,
     update_inventory_product,
     merge_inventory_products,
+    unmerge_inventory_alias,
     set_opening_stock,
     add_inventory_adjustment,
     delete_inventory_adjustment,
@@ -1026,6 +1027,12 @@ class AppHandler(BaseHTTPRequestHandler):
                         target_product_id=int(body["target_product_id"]),
                         conversion_factor=float(body.get("conversion_factor") or 1.0),
                     )
+                )
+
+            if path == "/api/inventory/product/unmerge":
+                body = self._read_json_body()
+                return self._send_json(
+                    unmerge_inventory_alias(alias_id=int(body["alias_id"]))
                 )
 
             if path == "/api/inventory/opening":

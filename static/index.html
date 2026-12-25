@@ -2037,7 +2037,7 @@
 
   <!-- MODAL: Merge Inventory Products + Unit Conversion -->
   <div id="modal-inv-merge" class="modal-backdrop">
-    <div class="modal" style="max-width:600px;">
+    <div class="modal" style="max-width:780px;">
       <div class="modal-header">
         <h3>🔗 Gộp Tên Hàng Hóa &amp; Quy Đổi ĐVT</h3>
         <button class="btn btn-sm" onclick="closeModal('modal-inv-merge')">✕</button>
@@ -7018,8 +7018,15 @@
       const d = await api(`/api/inventory/card/${pid}?${qs.toString()}`);
       const p = d.product;
       document.getElementById("modal-inv-card-title").textContent = `📦 Thẻ Kho: ${p.canonical_name} (${p.sku} • ĐVT: ${p.base_unit || "—"})`;
+      const canUnmerge = (d.aliases || []).length > 1;
       document.getElementById("modal-inv-card-meta").innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div>Các tên hàng đang gộp: ${(d.aliases || []).map(a => `<code>${esc(a.raw_item_name)}${a.conversion_factor != 1 ? " ×" + a.conversion_factor : ""}</code>`).join(" ")}</div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span>Các tên hàng đang gộp:</span>
+          ${(d.aliases || []).map(a => `<span style="display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:2px 6px;font-size:12px;">
+            <code>${esc(a.raw_item_name)}${a.conversion_factor != 1 ? " ×" + a.conversion_factor : ""}</code>
+            ${canUnmerge ? `<button type="button" title="Gỡ gộp tên hàng này tách thành mã riêng" onclick="unmergeInvAlias(${a.id}, ${p.id}, '${esc(a.raw_item_name).replace(/'/g, "\\'")}')" style="border:none;background:#fee2e2;color:#b91c1c;border-radius:4px;padding:1px 5px;font-size:11px;font-weight:700;cursor:pointer;">✕ Gỡ</button>` : ""}
+          </span>`).join("")}
+        </div>
         <button class="btn btn-sm btn-primary" onclick="openInvPullMergeModal(${p.id})">🔗 Gộp thêm tên hàng nhập/bán vào mã này</button>
       </div>`;
       const tbody = document.getElementById("tbody-inv-card");
@@ -7050,6 +7057,36 @@
       return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
     }
 
+    function _invMergeInfoLine(x) {
+      const parts = [];
+      if (x.last_import_price > 0 || x.import_qty > 0) {
+        parts.push(`Giá nhập: ${fmtMoney(x.last_import_price || x.avg_unit_cost || 0)}`);
+        if (x.last_import_date) parts.push(`Ngày nhập: ${fmtDateVN(x.last_import_date)}`);
+      }
+      if (x.last_export_price > 0 || x.export_qty > 0) {
+        parts.push(`Giá bán: ${fmtMoney(x.last_export_price || x.avg_sale_price || 0)}`);
+        if (!x.last_import_date && x.last_export_date) parts.push(`Ngày bán: ${fmtDateVN(x.last_export_date)}`);
+      }
+      parts.push(`Nhập: ${Number(x.import_qty || 0).toLocaleString("vi-VN")} | Xuất: ${Number(x.export_qty || 0).toLocaleString("vi-VN")}`);
+      return parts.join(" • ");
+    }
+
+    async function unmergeInvAlias(aliasId, parentPid, aliasName) {
+      if (!confirm(`Gỡ gộp "${aliasName}" tách ra thành một mã hàng riêng?`)) return;
+      try {
+        const res = await api("/api/inventory/product/unmerge", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ alias_id: aliasId }),
+        });
+        toast(`✅ Đã gỡ gộp "${res.raw_item_name}" thành mã riêng ${res.sku}!`);
+        await loadInventory();
+        await openInvCardModal(parentPid);
+      } catch (e) {
+        alert(e.message || "Lỗi khi gỡ gộp");
+      }
+    }
+
     function renderInvMergeOptions() {
       const anchorId = _invMergeAnchorId;
       const anchor = _invItems.find(x => x.id === anchorId);
@@ -7073,10 +7110,7 @@
       list.sort((a, b) => scoreOf(b) - scoreOf(a) || a.canonical_name.localeCompare(b.canonical_name));
       const sel = document.getElementById("inv-merge-target-id");
       sel.innerHTML = list.length
-        ? list.map(x => {
-            const io = `Nhập: ${Number(x.import_qty || 0).toLocaleString("vi-VN")} | Xuất: ${Number(x.export_qty || 0).toLocaleString("vi-VN")}`;
-            return `<option value="${x.id}">${esc(x.sku)} — ${esc(x.canonical_name)} (${esc(x.base_unit || "—")}) [${io}]</option>`;
-          }).join("")
+        ? list.map(x => `<option value="${x.id}">${esc(x.sku)} — ${esc(x.canonical_name)} (${esc(x.base_unit || "—")}) | ${esc(_invMergeInfoLine(x))}</option>`).join("")
         : `<option value="">(Không tìm thấy mặt hàng phù hợp)</option>`;
     }
 
@@ -7088,7 +7122,7 @@
       document.getElementById("inv-merge-mode").value = "push";
       document.getElementById("inv-merge-src-label").textContent = "Mặt hàng đang chọn (sẽ được gộp vào mặt hàng chuẩn bên dưới):";
       document.getElementById("inv-merge-target-label").textContent = "Tìm & chọn Mặt hàng chuẩn cần gộp vào *";
-      document.getElementById("inv-merge-src-name").textContent = `${src.sku} — ${src.canonical_name} (ĐVT: ${src.base_unit || "—"})`;
+      document.getElementById("inv-merge-src-name").innerHTML = `${esc(src.sku)} — ${esc(src.canonical_name)} (ĐVT: ${esc(src.base_unit || "—")})<div class="muted" style="font-weight:500;font-size:12px;margin-top:3px;">${esc(_invMergeInfoLine(src))}</div>`;
       document.getElementById("inv-merge-factor").value = "1";
       document.getElementById("inv-merge-search").value = "";
       renderInvMergeOptions();
@@ -7103,7 +7137,7 @@
       document.getElementById("inv-merge-mode").value = "pull";
       document.getElementById("inv-merge-src-label").textContent = "Mặt hàng chuẩn đang giữ lại (Thẻ Kho hiện tại):";
       document.getElementById("inv-merge-target-label").textContent = "Tìm & chọn Tên hàng trên HĐ nhập/bán muốn gộp VÀO mã này *";
-      document.getElementById("inv-merge-src-name").textContent = `${tgt.sku} — ${tgt.canonical_name} (ĐVT: ${tgt.base_unit || "—"})`;
+      document.getElementById("inv-merge-src-name").innerHTML = `${esc(tgt.sku)} — ${esc(tgt.canonical_name)} (ĐVT: ${esc(tgt.base_unit || "—")})<div class="muted" style="font-weight:500;font-size:12px;margin-top:3px;">${esc(_invMergeInfoLine(tgt))}</div>`;
       document.getElementById("inv-merge-factor").value = "1";
       document.getElementById("inv-merge-search").value = "";
       renderInvMergeOptions();

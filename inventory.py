@@ -340,19 +340,24 @@ def get_inventory_summary(
         imp_val: dict[int, int] = {}
         exp_qty: dict[int, float] = {}
         exp_val: dict[int, int] = {}
+        last_imp_date: dict[int, str] = {}
+        last_imp_price: dict[int, int] = {}
+        last_exp_date: dict[int, str] = {}
+        last_exp_price: dict[int, int] = {}
         suppliers_by_pid: dict[int, set[str]] = {}
         all_suppliers: set[str] = set()
         unmapped_count = 0
 
         item_rows = conn.execute(
             f"""
-            SELECT i.direction, i.invoice_date, i.seller_name, it.item_name, it.quantity, it.amount, it.total_amount
+            SELECT i.direction, i.invoice_date, i.seller_name, it.item_name, it.quantity, it.unit_price, it.amount, it.total_amount
             FROM invoice_items it
             JOIN invoices i ON i.id = it.invoice_id
             WHERE COALESCE(it.item_name, '') != ''
               AND COALESCE(i.ledger_status, 'posted') = 'posted'
               AND {VALID_INV_I_STATUS_SQL}
               {d_inv_sql}
+            ORDER BY i.invoice_date ASC, i.id ASC
             """,
             d_inv_p,
         ).fetchall()
@@ -366,9 +371,19 @@ def get_inventory_summary(
             pid, factor = hit
             qty = float(r["quantity"] or 0.0) * factor
             val = int(r["amount"] or r["total_amount"] or 0)
+            up = round(float(r["unit_price"] or 0.0))
+            if up <= 0 and qty > 0 and val > 0:
+                up = round(val / qty)
+            elif up > 0 and factor != 1.0:
+                up = round(up / factor)
+            inv_d = r["invoice_date"] or ""
             if (r["direction"] or "sale") == "purchase":
                 imp_qty[pid] = imp_qty.get(pid, 0.0) + qty
                 imp_val[pid] = imp_val.get(pid, 0) + val
+                if inv_d >= last_imp_date.get(pid, ""):
+                    last_imp_date[pid] = inv_d
+                    if up > 0:
+                        last_imp_price[pid] = up
                 sname = (r["seller_name"] or "").strip()
                 if sname:
                     suppliers_by_pid.setdefault(pid, set()).add(sname)
@@ -376,6 +391,10 @@ def get_inventory_summary(
             else:
                 exp_qty[pid] = exp_qty.get(pid, 0.0) + qty
                 exp_val[pid] = exp_val.get(pid, 0) + val
+                if inv_d >= last_exp_date.get(pid, ""):
+                    last_exp_date[pid] = inv_d
+                    if up > 0:
+                        last_exp_price[pid] = up
 
         # Prior period carryover if include_opening and opening_cutoff
         pre_qty: dict[int, float] = {}
@@ -510,6 +529,10 @@ def get_inventory_summary(
                     "adj_value": av,
                     "closing_qty": closing_q,
                     "avg_unit_cost": avg_cost,
+                    "last_import_date": last_imp_date.get(pid, ""),
+                    "last_import_price": last_imp_price.get(pid, 0) or (round(iv / iq) if iq > 0 else 0),
+                    "last_export_date": last_exp_date.get(pid, ""),
+                    "last_export_price": last_exp_price.get(pid, 0) or avg_sale_price,
                     "closing_value": closing_v,
                     "est_cogs": est_cogs,
                     "est_profit": est_profit,
@@ -970,6 +993,60 @@ def merge_inventory_products(
         conn.execute("DELETE FROM inv_opening_stock WHERE product_id = ?", (source_product_id,))
         conn.execute("DELETE FROM inv_products WHERE id = ?", (source_product_id,))
     return {"ok": True, "source": src["canonical_name"], "target": tgt["canonical_name"], "conversion_factor": fac}
+
+
+def unmerge_inventory_alias(alias_id: int) -> dict[str, Any]:
+    """Split a merged alias back out into its own standalone inv_products record."""
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        alias = conn.execute("SELECT * FROM inv_product_aliases WHERE id = ?", (alias_id,)).fetchone()
+        if not alias:
+            raise ValueError("Không tìm thấy tên hàng cần gỡ gộp.")
+        parent_id = alias["product_id"]
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM inv_product_aliases WHERE product_id = ?", (parent_id,)
+        ).fetchone()[0]
+        if cnt <= 1:
+            raise ValueError("Mặt hàng này chỉ còn 1 tên duy nhất, không thể gỡ gộp.")
+        parent = conn.execute("SELECT * FROM inv_products WHERE id = ?", (parent_id,)).fetchone()
+        raw_name = alias["raw_item_name"]
+        norm_raw = alias["normalized_raw"]
+        is_svc = _is_likely_service_item(raw_name)
+        next_sku_num = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM inv_products").fetchone()[0] or 0) + 1
+        sku = f"HH-{next_sku_num:04d}" if not is_svc else f"DV-{next_sku_num:04d}"
+        unit = alias["raw_unit"] or (parent["base_unit"] if parent else "")
+        cur = conn.execute(
+            """
+            INSERT INTO inv_products (sku, canonical_name, normalized_name, base_unit, category, track_stock, min_stock, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, '', ?)
+            """,
+            (
+                sku,
+                raw_name,
+                norm_raw,
+                unit,
+                "Dịch vụ / Chi phí" if is_svc else (parent["category"] if parent else "Hàng hóa"),
+                0 if is_svc else (int(parent["track_stock"]) if parent else 1),
+                now_iso(),
+            ),
+        )
+        new_pid = cur.lastrowid
+        conn.execute(
+            "UPDATE inv_product_aliases SET product_id = ?, conversion_factor = 1.0 WHERE id = ?",
+            (new_pid, alias_id),
+        )
+        # If the parent's canonical_name was the removed alias, rename parent to its first remaining alias
+        if parent and normalize_text(parent["canonical_name"]) == norm_raw:
+            rem = conn.execute(
+                "SELECT raw_item_name, normalized_raw FROM inv_product_aliases WHERE product_id = ? ORDER BY id ASC LIMIT 1",
+                (parent_id,),
+            ).fetchone()
+            if rem:
+                conn.execute(
+                    "UPDATE inv_products SET canonical_name = ?, normalized_name = ? WHERE id = ?",
+                    (rem["raw_item_name"], rem["normalized_raw"], parent_id),
+                )
+    return {"ok": True, "new_product_id": new_pid, "sku": sku, "raw_item_name": raw_name}
 
 
 def set_opening_stock(
