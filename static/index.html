@@ -1668,6 +1668,7 @@
           <button type="button" class="inv-nav-btn" id="inv-nav-purchase" onclick="toggleInvNavGroup(event, 'inv-grp-purchase')">🛒 Mua hàng ▾</button>
           <div class="inv-nav-menu">
             <button type="button" class="inv-nav-item" data-inv-view="imports" onclick="switchInvView('imports')">Nhập hàng (HĐ đầu vào)</button>
+            <button type="button" class="inv-nav-item" data-inv-view="suppliers" onclick="switchInvView('suppliers')">Nhà cung cấp (Lịch sử nhập)</button>
             <button type="button" class="inv-nav-item" data-inv-view="adjustments" onclick="switchInvView('adjustments')">Kiểm kho &amp; Hao hụt</button>
           </div>
         </div>
@@ -1848,6 +1849,30 @@
             </div>
           </div>
 
+          <!-- View 4b: Nhà cung cấp (Lịch sử nhập hàng theo từng NCC) -->
+          <div id="inv-view-suppliers" class="card" style="display:none; padding:0; overflow:hidden;">
+            <div style="padding:12px 16px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+              <strong>🏭 Lịch Sử Nhập Hàng Theo Từng Nhà Cung Cấp</strong>
+              <span class="muted" id="inv-suppliers-count"></span>
+            </div>
+            <div class="table-wrap" style="max-height:68vh; border:none; border-radius:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="stt">STT</th>
+                    <th>NHÀ CUNG CẤP</th>
+                    <th class="num">SỐ PHIẾU NHẬP</th>
+                    <th class="num">TỔNG SL NHẬP</th>
+                    <th class="num">TỔNG GIÁ TRỊ NHẬP</th>
+                    <th>LẦN NHẬP GẦN NHẤT</th>
+                    <th>THAO TÁC</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-inv-suppliers"></tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- View 5: Kiểm kho & Hao hụt -->
           <div id="inv-view-adjustments" class="card" style="display:none; padding:0; overflow:hidden;">
             <div style="padding:12px 16px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
@@ -1918,6 +1943,58 @@
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('modal-inv-create')">Hủy</button>
         <button class="btn btn-primary" onclick="submitInvCreate()">💾 Lưu hàng hóa</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Supplier Import History -->
+  <div id="modal-inv-supplier-hist" class="modal-backdrop">
+    <div class="modal" style="max-width:1080px;">
+      <div class="modal-header">
+        <h3 id="modal-inv-sup-title">🏭 Lịch Sử Nhập Hàng — Nhà Cung Cấp</h3>
+        <button class="btn btn-sm" onclick="closeModal('modal-inv-supplier-hist')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="modal-inv-sup-summary" style="margin-bottom:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;"></div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <button type="button" class="btn btn-sm btn-primary" id="btn-sup-hist-receipts" onclick="switchSupHistTab('receipts')">📜 Theo từng phiếu nhập</button>
+          <button type="button" class="btn btn-sm" id="btn-sup-hist-products" onclick="switchSupHistTab('products')">📦 Tổng hợp theo Mặt hàng</button>
+        </div>
+        <div id="sup-hist-pane-receipts" class="table-wrap" style="max-height:58vh;">
+          <table>
+            <thead>
+              <tr>
+                <th>Ngày</th>
+                <th>Số HĐ / Phiếu</th>
+                <th>Chi tiết mặt hàng nhập</th>
+                <th class="num">Tổng SL</th>
+                <th class="num">Tổng tiền HĐ</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-sup-hist-receipts"></tbody>
+          </table>
+        </div>
+        <div id="sup-hist-pane-products" class="table-wrap" style="display:none;max-height:58vh;">
+          <table>
+            <thead>
+              <tr>
+                <th class="stt">STT</th>
+                <th>Tên mặt hàng</th>
+                <th>ĐVT</th>
+                <th class="num">Số lần nhập</th>
+                <th class="num">Tổng SL nhập</th>
+                <th class="num">Đơn giá BQ</th>
+                <th class="num">Giá nhập gần nhất</th>
+                <th class="num">Tổng giá trị</th>
+                <th>Lần nhập gần nhất</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-sup-hist-products"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" onclick="closeModal('modal-inv-supplier-hist')">Đóng</button>
       </div>
     </div>
   </div>
@@ -6403,6 +6480,9 @@
 
     // ==================== TAB 9: INVENTORY (BIZPOS / KIOTVIET STYLE - MODULAR) ====================
     let _invItems = [];
+    let _invReceipts = [];
+    let _invReceiptsDir = "purchase";
+    let _invAdjustments = [];
     let _invActiveView = "products";
     let invPage = 1;
     let invPageSize = 15;
@@ -6447,10 +6527,10 @@
       _invActiveView = view;
       document.querySelectorAll(".inv-nav-item").forEach(b => b.classList.toggle("active", b.dataset.invView === view));
       document.getElementById("inv-nav-goods")?.classList.toggle("active", ["products", "pricing", "categories"].includes(view));
-      document.getElementById("inv-nav-purchase")?.classList.toggle("active", ["imports", "adjustments"].includes(view));
+      document.getElementById("inv-nav-purchase")?.classList.toggle("active", ["imports", "suppliers", "adjustments"].includes(view));
       document.getElementById("inv-nav-exports")?.classList.toggle("active", view === "exports");
 
-      ["inv-view-products", "inv-view-pricing", "inv-view-categories", "inv-view-receipts", "inv-view-adjustments"].forEach(id => {
+      ["inv-view-products", "inv-view-pricing", "inv-view-categories", "inv-view-receipts", "inv-view-suppliers", "inv-view-adjustments"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.style.display = "none";
       });
@@ -6458,9 +6538,11 @@
       else if (view === "pricing") document.getElementById("inv-view-pricing").style.display = "block";
       else if (view === "categories") document.getElementById("inv-view-categories").style.display = "block";
       else if (view === "imports" || view === "exports") document.getElementById("inv-view-receipts").style.display = "block";
+      else if (view === "suppliers") document.getElementById("inv-view-suppliers").style.display = "block";
       else if (view === "adjustments") document.getElementById("inv-view-adjustments").style.display = "block";
 
       if (view === "imports" || view === "exports") loadInvReceipts(view === "imports" ? "purchase" : "sale");
+      else if (view === "suppliers") loadInvReceipts("purchase");
       else if (view === "adjustments") loadInvAdjustments();
       else renderInventoryActiveView();
     }
@@ -6533,6 +6615,9 @@
     function renderInventoryActiveView() {
       if (_invActiveView === "pricing") renderInventoryPricing();
       else if (_invActiveView === "categories") renderInventoryCategories();
+      else if (_invActiveView === "imports" || _invActiveView === "exports") renderInvReceipts();
+      else if (_invActiveView === "suppliers") renderInvSuppliers();
+      else if (_invActiveView === "adjustments") renderInvAdjustments();
       else renderInventoryTable();
     }
 
@@ -6697,6 +6782,7 @@
     }
 
     async function loadInvReceipts(dir) {
+      _invReceiptsDir = dir;
       const isPur = dir === "purchase";
       document.getElementById("inv-receipts-title").textContent = isPur ? "🛒 Danh Sách Nhập Hàng (Từ Hóa Đơn Đầu Vào)" : "📤 Danh Sách Xuất Bán (Từ Hóa Đơn Bán Ra)";
       document.getElementById("inv-receipts-partner-hdr").textContent = isPur ? "NHÀ CUNG CẤP" : "KHÁCH HÀNG";
@@ -6706,20 +6792,130 @@
         date_from: document.getElementById("inv-stock-from")?.value || "",
         date_to: document.getElementById("inv-stock-to")?.value || "",
       });
-      const rows = await api(`/api/inventory/receipts?${qs.toString()}`);
-      document.getElementById("inv-receipts-count").textContent = `${rows.length} chứng từ`;
+      _invReceipts = await api(`/api/inventory/receipts?${qs.toString()}`);
+      if (_invActiveView === "suppliers") renderInvSuppliers();
+      else renderInvReceipts();
+    }
+
+    function renderInvReceipts() {
+      const q = (document.getElementById("search-inventory")?.value || "").trim();
+      const supF = document.getElementById("inv-flt-supplier")?.value || "all";
+      const isPur = _invReceiptsDir === "purchase";
+      const filtered = _invReceipts.filter(r => {
+        if (isPur && supF !== "all" && r.partner !== supF) return false;
+        if (!q) return true;
+        return matchVN(`${r.ref} ${fmtDateVN(r.invoice_date)} ${r.partner} ${r.items_preview || ""}`, q);
+      });
+      const totQty = filtered.reduce((s, r) => s + (r.total_qty || 0), 0);
+      const totAmt = filtered.reduce((s, r) => s + (r.total_amount || 0), 0);
+      document.getElementById("inv-receipts-count").textContent = `${filtered.length} / ${_invReceipts.length} chứng từ • Tổng: ${fmtMoney(totAmt)}`;
       const tbody = document.getElementById("tbody-inv-receipts");
-      tbody.innerHTML = rows.map((r, i) => `
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">Không tìm thấy chứng từ nào phù hợp bộ lọc.</td></tr>`;
+        return;
+      }
+      const sumRow = `
+        <tr class="inv-summary-row">
+          <td></td>
+          <td colspan="4" class="muted">Tổng cộng (${filtered.length} chứng từ)</td>
+          <td class="num">${Number(totQty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
+          <td class="num">${fmtMoney(totAmt)}</td>
+          <td></td>
+        </tr>`;
+      tbody.innerHTML = sumRow + filtered.map((r, i) => `
         <tr>
           <td class="stt">${i + 1}</td>
           <td style="white-space:nowrap;"><code>${esc(r.ref)}</code></td>
           <td style="white-space:nowrap;">${esc(fmtDateVN(r.invoice_date))}</td>
-          <td><strong>${esc(r.partner)}</strong></td>
+          <td>
+            <strong>${esc(r.partner)}</strong>
+            ${isPur ? `<div style="margin-top:3px;"><button class="btn btn-sm" style="padding:2px 7px;font-size:11px;" onclick="openSupplierImportHistory('${esc(r.partner).replace(/'/g, "\\'")}')">📜 Lịch sử nhập NCC này</button></div>` : ""}
+          </td>
           <td class="num">${r.item_count}</td>
           <td class="num">${Number(r.total_qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
           <td class="num"><strong>${fmtMoney(r.total_amount)}</strong></td>
-          <td class="details-cell">${esc((r.items_preview || "").slice(0, 120))}${(r.items_preview || "").length > 120 ? "…" : ""}</td>
-        </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">Chưa có chứng từ nào có chi tiết hàng hóa trong kỳ này.</td></tr>`;
+          <td class="details-cell">${esc((r.items_preview || "").slice(0, 140))}${(r.items_preview || "").length > 140 ? "…" : ""}</td>
+        </tr>`).join("");
+    }
+
+    function renderInvSuppliers() {
+      const q = (document.getElementById("search-inventory")?.value || "").trim();
+      const supF = document.getElementById("inv-flt-supplier")?.value || "all";
+      const map = {};
+      _invReceipts.forEach(r => {
+        const name = r.partner || "(Không rõ NCC)";
+        if (!map[name]) map[name] = { name, cnt: 0, qty: 0, amt: 0, lastDate: r.invoice_date || "" };
+        map[name].cnt++;
+        map[name].qty += r.total_qty || 0;
+        map[name].amt += r.total_amount || 0;
+        if ((r.invoice_date || "") > map[name].lastDate) map[name].lastDate = r.invoice_date || "";
+      });
+      const list = Object.values(map)
+        .filter(x => (supF === "all" || x.name === supF) && (!q || matchVN(x.name, q)))
+        .sort((a, b) => b.amt - a.amt);
+      const totAmt = list.reduce((s, x) => s + x.amt, 0);
+      document.getElementById("inv-suppliers-count").textContent = `${list.length} nhà cung cấp • Tổng nhập: ${fmtMoney(totAmt)}`;
+      const tbody = document.getElementById("tbody-inv-suppliers");
+      tbody.innerHTML = list.map((s, i) => `
+        <tr>
+          <td class="stt">${i + 1}</td>
+          <td><strong style="cursor:pointer;color:#1d4ed8;" onclick="openSupplierImportHistory('${esc(s.name).replace(/'/g, "\\'")}')">${esc(s.name)}</strong></td>
+          <td class="num">${s.cnt}</td>
+          <td class="num">${Number(s.qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
+          <td class="num"><strong>${fmtMoney(s.amt)}</strong></td>
+          <td style="white-space:nowrap;">${esc(fmtDateVN(s.lastDate))}</td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-sm btn-primary" onclick="openSupplierImportHistory('${esc(s.name).replace(/'/g, "\\'")}')">📜 Lịch sử nhập hàng</button>
+          </td>
+        </tr>`).join("") || `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">Không tìm thấy nhà cung cấp nào.</td></tr>`;
+    }
+
+    function switchSupHistTab(tab) {
+      document.getElementById("sup-hist-pane-receipts").style.display = tab === "receipts" ? "block" : "none";
+      document.getElementById("sup-hist-pane-products").style.display = tab === "products" ? "block" : "none";
+      document.getElementById("btn-sup-hist-receipts").className = tab === "receipts" ? "btn btn-sm btn-primary" : "btn btn-sm";
+      document.getElementById("btn-sup-hist-products").className = tab === "products" ? "btn btn-sm btn-primary" : "btn btn-sm";
+    }
+
+    async function openSupplierImportHistory(supplierName) {
+      const qs = new URLSearchParams({
+        supplier: supplierName,
+        year: state.activeYear || "",
+        date_from: document.getElementById("inv-stock-from")?.value || "",
+        date_to: document.getElementById("inv-stock-to")?.value || "",
+      });
+      const d = await api(`/api/inventory/supplier-history?${qs.toString()}`);
+      document.getElementById("modal-inv-sup-title").textContent = `🏭 Lịch Sử Nhập Hàng: ${d.supplier_name}`;
+      document.getElementById("modal-inv-sup-summary").innerHTML = `
+        <span class="badge badge-info">📜 ${d.receipt_count} phiếu nhập</span>
+        <span class="badge badge-success">📦 ${(d.products || []).length} mặt hàng</span>
+        <span class="badge badge-cyan">⚖️ Tổng SL: ${Number(d.total_qty || 0).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</span>
+        <span class="badge badge-warn">💰 Tổng giá trị: ${fmtMoney(d.total_amount || 0)}</span>
+      `;
+      document.getElementById("tbody-sup-hist-receipts").innerHTML = (d.receipts || []).map(r => `
+        <tr>
+          <td style="white-space:nowrap;">${esc(fmtDateVN(r.invoice_date))}</td>
+          <td style="white-space:nowrap;"><code>${esc(r.ref)}</code></td>
+          <td>${renderInvoiceItemsBoxHtml(r.items)}</td>
+          <td class="num">${Number(r.total_qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</td>
+          <td class="num"><strong>${fmtMoney(r.total_amount)}</strong></td>
+        </tr>`).join("") || `<tr><td colspan="5" class="muted" style="text-align:center;padding:18px;">Chưa có phiếu nhập.</td></tr>`;
+
+      document.getElementById("tbody-sup-hist-products").innerHTML = (d.products || []).map((p, i) => `
+        <tr>
+          <td class="stt">${i + 1}</td>
+          <td><strong>${esc(p.item_name)}</strong></td>
+          <td style="text-align:center;">${esc(p.unit || "—")}</td>
+          <td class="num">${p.receipt_count}</td>
+          <td class="num"><strong>${Number(p.total_qty).toLocaleString("vi-VN", { maximumFractionDigits: 2 })}</strong></td>
+          <td class="num">${fmtMoney(p.avg_price)}</td>
+          <td class="num">${fmtMoney(p.last_price)}</td>
+          <td class="num"><strong>${fmtMoney(p.total_value)}</strong></td>
+          <td style="white-space:nowrap;">${esc(fmtDateVN(p.last_date))}</td>
+        </tr>`).join("") || `<tr><td colspan="9" class="muted" style="text-align:center;padding:18px;">Chưa có mặt hàng.</td></tr>`;
+
+      switchSupHistTab("receipts");
+      openModal("modal-inv-supplier-hist");
     }
 
     async function loadInvAdjustments() {
@@ -6728,10 +6924,16 @@
         date_from: document.getElementById("inv-stock-from")?.value || "",
         date_to: document.getElementById("inv-stock-to")?.value || "",
       });
-      const rows = await api(`/api/inventory/adjustments?${qs.toString()}`);
+      _invAdjustments = await api(`/api/inventory/adjustments?${qs.toString()}`);
+      renderInvAdjustments();
+    }
+
+    function renderInvAdjustments() {
+      const q = (document.getElementById("search-inventory")?.value || "").trim();
       const typeLbl = { audit: "Kiểm kê", loss: "Hao hụt / Hủy", export_extra: "Xuất nội bộ", import_extra: "Nhập bổ sung" };
+      const filtered = _invAdjustments.filter(r => !q || matchVN(`${r.sku} ${r.canonical_name} ${r.note} ${typeLbl[r.adj_type] || r.adj_type}`, q));
       const tbody = document.getElementById("tbody-inv-adjustments");
-      tbody.innerHTML = rows.map((r, i) => `
+      tbody.innerHTML = filtered.map((r, i) => `
         <tr>
           <td class="stt">${i + 1}</td>
           <td><code>ĐC-${r.id}</code></td>

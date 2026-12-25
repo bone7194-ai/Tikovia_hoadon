@@ -782,6 +782,91 @@ def list_inventory_adjustments(
         return [dict(r) for r in rows]
 
 
+def get_supplier_import_history(
+    supplier_name: str,
+    year: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> dict[str, Any]:
+    """Return full purchase receipt history and product-level breakdown for a single supplier."""
+    sname = (supplier_name or "").strip()
+    d_sql, d_p = _date_where("i.invoice_date", str(year or "").strip(), str(date_from or "").strip(), str(date_to or "").strip())
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        rows = conn.execute(
+            f"""
+            SELECT i.id AS inv_id, i.series, i.invoice_no, i.invoice_date, i.total_amount,
+                   it.item_name, it.unit, it.quantity, it.unit_price, it.tax_rate, it.amount, it.total_amount AS line_total
+            FROM invoices i
+            JOIN invoice_items it ON it.invoice_id = i.id
+            WHERE COALESCE(i.direction, 'sale') = 'purchase'
+              AND COALESCE(i.ledger_status, 'posted') = 'posted'
+              AND TRIM(COALESCE(i.seller_name, '')) = ?
+              AND {VALID_INV_I_STATUS_SQL}
+              {d_sql}
+            ORDER BY i.invoice_date DESC, i.id DESC, it.line_no ASC
+            """,
+            [sname, *d_p],
+        ).fetchall()
+
+        receipts_map: dict[int, dict[str, Any]] = {}
+        products_map: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            inv_id = r["inv_id"]
+            if inv_id not in receipts_map:
+                receipts_map[inv_id] = {
+                    "inv_id": inv_id,
+                    "ref": f"{r['series']}-{r['invoice_no']}",
+                    "invoice_date": r["invoice_date"],
+                    "total_amount": int(r["total_amount"] or 0),
+                    "total_qty": 0.0,
+                    "items": [],
+                }
+            q = float(r["quantity"] or 0.0)
+            lt = int(r["line_total"] or r["amount"] or 0)
+            receipts_map[inv_id]["total_qty"] = round(receipts_map[inv_id]["total_qty"] + q, 3)
+            receipts_map[inv_id]["items"].append(
+                {
+                    "item_name": r["item_name"],
+                    "unit": _norm_unit(r["unit"]),
+                    "quantity": round(q, 3),
+                    "unit_price": round(float(r["unit_price"] or 0.0)),
+                    "tax_rate": r["tax_rate"] or "",
+                    "total_amount": lt,
+                }
+            )
+
+            pk = normalize_text(r["item_name"])
+            if pk not in products_map:
+                products_map[pk] = {
+                    "item_name": r["item_name"],
+                    "unit": _norm_unit(r["unit"]),
+                    "receipt_count": 0,
+                    "total_qty": 0.0,
+                    "total_value": 0,
+                    "last_date": r["invoice_date"],
+                    "last_price": round(float(r["unit_price"] or 0.0)),
+                }
+            pm = products_map[pk]
+            pm["receipt_count"] += 1
+            pm["total_qty"] = round(pm["total_qty"] + q, 3)
+            pm["total_value"] += lt
+
+        products_list = sorted(products_map.values(), key=lambda x: -x["total_value"])
+        for pm in products_list:
+            pm["avg_price"] = round(pm["total_value"] / pm["total_qty"]) if pm["total_qty"] > 0 else pm["last_price"]
+
+        receipts_list = list(receipts_map.values())
+        return {
+            "supplier_name": sname,
+            "receipt_count": len(receipts_list),
+            "total_qty": round(sum(r["total_qty"] for r in receipts_list), 3),
+            "total_amount": sum(r["total_amount"] for r in receipts_list),
+            "receipts": receipts_list,
+            "products": products_list,
+        }
+
+
 def merge_inventory_products(
     source_product_id: int,
     target_product_id: int,

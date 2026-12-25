@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-25-v80"
+APP_VERSION = "2026-12-25-v81"
 
 from db import (
     BASE_DIR,
@@ -83,6 +83,7 @@ from inventory import (
     delete_inventory_adjustment,
     list_inventory_receipts,
     list_inventory_adjustments,
+    get_supplier_import_history,
     export_inventory_excel_bytes,
 )
 
@@ -380,6 +381,14 @@ class AppHandler(BaseHTTPRequestHandler):
                 d_to = qs.get("date_to", [""])[0].strip()
                 return self._send_json(
                     list_inventory_adjustments(year=yr, date_from=d_from, date_to=d_to)
+                )
+            if path == "/api/inventory/supplier-history":
+                sname = qs.get("supplier", [""])[0].strip()
+                yr = qs.get("year", [""])[0].strip()
+                d_from = qs.get("date_from", [""])[0].strip()
+                d_to = qs.get("date_to", [""])[0].strip()
+                return self._send_json(
+                    get_supplier_import_history(supplier_name=sname, year=yr, date_from=d_from, date_to=d_to)
                 )
             if path == "/api/export/customers-excel":
                 yr = qs.get("year", [""])[0].strip()
