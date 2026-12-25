@@ -473,7 +473,19 @@ def _build_inv_cols(header: list[str]) -> dict[str, int | None]:
         "status": _find_col(cmap, "TRANG THAI HOA DON", "TRANG THAI", "TINH TRANG"),
         "check_res": _find_col(cmap, "KET QUA KIEM TRA"),
         "item_nature": _find_col(cmap, "TINH CHAT"),
-        "item_name": _find_col(cmap, "TEN HANG HOA DICH VU", "TEN HANG HOA", "TEN HANG", "MAT HANG", "DIEN GIAI HANG HOA"),
+        "item_name": _find_col(
+            cmap,
+            "TEN HANG HOA DICH VU",
+            "TEN HANG HOA",
+            "TEN HANG",
+            "MAT HANG",
+            "DIEN GIAI HANG HOA",
+            "TEN SAN PHAM",
+            "SAN PHAM",
+            "MO TA HANG HOA",
+            "NOI DUNG HANG HOA",
+            "HANG HOA",
+        ),
         "item_unit": _find_col(cmap, "DON VI TINH", "DVT"),
         "item_qty": _find_col(cmap, "SO LUONG", "SL"),
         "item_price": _find_col(cmap, "DON GIA"),
@@ -589,19 +601,26 @@ def parse_rows_with_explicit_mapping(
             if not m_no:
                 continue
             inv_no = m_no.group(1).lstrip("0") or m_no.group(1)
-            series = get_cell("series") or "DEFAULT"
+            series = get_cell("series") or get_auto_inv_cell("series") or "DEFAULT"
             total = parse_vn_number(get_cell("total"))
-            before_tax = parse_vn_number(get_cell("before_tax"))
-            tax_amt = parse_vn_number(get_cell("tax_amt"))
-            discount_amt = parse_vn_number(get_cell("discount"))
+            before_tax = parse_vn_number(get_auto_inv_cell("before_tax"))
+            tax_amt = parse_vn_number(get_auto_inv_cell("tax_amt"))
+            discount_amt = parse_vn_number(get_auto_inv_cell("discount"))
             inv_date = parse_vn_date(get_cell("invoice_date"))
             if total == 0 and not inv_date:
+                if (
+                    last_inv is not None
+                    and item_obj is not None
+                    and "TONG CONG" not in joined_norm
+                    and "NGUOI LAP BIEU" not in joined_norm
+                ):
+                    last_inv["items"].append(item_obj)
                 continue
-            s_tax = get_cell("seller_tax")
-            s_name = get_cell("seller_name")
-            b_tax = get_cell("buyer_tax")
-            b_name = get_cell("buyer_name")
-            status_val = get_cell("status")
+            s_tax = get_cell("seller_tax") or get_auto_inv_cell("seller_tax")
+            s_name = get_cell("seller_name") or get_auto_inv_cell("seller_name")
+            b_tax = get_cell("buyer_tax") or get_auto_inv_cell("buyer_tax")
+            b_name = get_cell("buyer_name") or get_auto_inv_cell("buyer_name")
+            status_val = get_cell("status") or get_auto_inv_cell("status")
 
             tax_key = s_tax or b_tax
             name_key = normalize_text(s_name or b_name)
@@ -633,14 +652,14 @@ def parse_rows_with_explicit_mapping(
                     "seller_name": s_name,
                     "buyer_tax_code": b_tax,
                     "buyer_name": b_name,
-                    "buyer_address": get_cell("buyer_addr"),
-                    "buyer_cccd": get_cell("buyer_cccd"),
+                    "buyer_address": get_auto_inv_cell("buyer_addr"),
+                    "buyer_cccd": get_auto_inv_cell("buyer_cccd"),
                     "amount_before_tax": before_tax,
                     "tax_amount": tax_amt,
                     "discount_amount": discount_amt,
                     "total_amount": total,
                     "status": status_val or "Hóa đơn mới",
-                    "check_result": get_cell("check_res"),
+                    "check_result": get_auto_inv_cell("check_res"),
                     "items": [item_obj] if item_obj else [],
                 }
                 inv_group_map[gkey] = rec_inv
@@ -1136,18 +1155,38 @@ def save_parsed_records(
                     )
 
             existing = conn.execute(
-                "SELECT id, total_amount, status, customer_id, buyer_name, buyer_tax_code, seller_name, seller_tax_code FROM invoices WHERE direction = ? AND series = ? AND invoice_no = ? AND seller_tax_code = ?",
+                "SELECT id, total_amount, amount_before_tax, tax_amount, status, customer_id, buyer_name, buyer_tax_code, seller_name, seller_tax_code FROM invoices WHERE direction = ? AND series = ? AND invoice_no = ? AND seller_tax_code = ?",
                 (direction, inv["series"], inv["invoice_no"], inv["seller_tax_code"]),
             ).fetchone()
+            if not existing:
+                # Fallback match ignoring leading-zero differences in seller_tax_code or empty seller_tax_code
+                stax_clean = (inv["seller_tax_code"] or "").strip().lstrip("0")
+                existing = conn.execute(
+                    """
+                    SELECT id, total_amount, amount_before_tax, tax_amount, status, customer_id, buyer_name, buyer_tax_code, seller_name, seller_tax_code
+                    FROM invoices
+                    WHERE direction = ? AND series = ? AND invoice_no = ?
+                      AND (
+                          (? != '' AND LTRIM(COALESCE(seller_tax_code, ''), '0') = ?)
+                          OR COALESCE(seller_tax_code, '') = ''
+                          OR ? = ''
+                      )
+                    ORDER BY CASE WHEN invoice_date = ? THEN 0 ELSE 1 END, id ASC
+                    LIMIT 1
+                    """,
+                    (direction, inv["series"], inv["invoice_no"], stax_clean, stax_clean, stax_clean, inv["invoice_date"]),
+                ).fetchone()
             if existing:
                 inv_id = existing["id"]
                 inv_skipped += 1
                 ref_lbl = f"{inv['series']}-{inv['invoice_no']}"
                 if len(inv_dup_samples) < 8 and ref_lbl not in inv_dup_samples:
                     inv_dup_samples.append(ref_lbl)
-                # Bổ sung thông tin còn thiếu (tiền 0đ, thiếu KH/NCC, thiếu tên/MST người mua-bán) hoặc cập nhật trạng thái thay thế/điều chỉnh nếu cần
+                # Bổ sung thông tin còn thiếu (tiền 0đ, tiền chưa thuế/VAT 0đ, thiếu KH/NCC, thiếu tên/MST người mua-bán) hoặc cập nhật trạng thái thay thế/điều chỉnh nếu cần
                 ex_tot = int(existing["total_amount"] or 0)
                 new_tot = int(inv.get("total_amount") or 0)
+                need_pretax = int(existing["amount_before_tax"] or 0) == 0 and int(inv.get("amount_before_tax") or 0) != 0
+                need_tax = int(existing["tax_amount"] or 0) == 0 and int(inv.get("tax_amount") or 0) != 0
                 new_st = (inv.get("status") or "").strip()
                 ex_st = (existing["status"] or "").strip()
                 need_bname = not (existing["buyer_name"] or "").strip() and bool((inv.get("buyer_name") or "").strip())
@@ -1156,6 +1195,7 @@ def save_parsed_records(
                 need_stax = not (existing["seller_tax_code"] or "").strip() and bool((inv.get("seller_tax_code") or "").strip())
                 if (
                     (ex_tot == 0 and new_tot != 0)
+                    or need_pretax or need_tax
                     or (existing["customer_id"] is None and cust_id is not None)
                     or need_bname or need_btax or need_sname or need_stax
                     or (new_st and new_st != ex_st and ("thay thế" in new_st.lower() or "điều chỉnh" in new_st.lower() or "hủy" in new_st.lower()))
@@ -1187,11 +1227,13 @@ def save_parsed_records(
                         ),
                     )
                     inv_updated += 1
-                # Chỉ bổ sung chi tiết hàng hóa nếu hóa đơn cũ chưa có dòng hàng hóa nào (tuyệt đối không nạp trùng hay ghi đè HĐ cũ)
+                # Bổ sung chi tiết hàng hóa nếu hóa đơn cũ chưa có hoặc có ít dòng hơn file chi tiết mới nạp
                 inv_items = inv.get("items") or []
                 if inv_items:
-                    has_it = conn.execute("SELECT 1 FROM invoice_items WHERE invoice_id = ? LIMIT 1", (inv_id,)).fetchone()
-                    if not has_it:
+                    cur_it_cnt = conn.execute("SELECT COUNT(*) FROM invoice_items WHERE invoice_id = ?", (inv_id,)).fetchone()[0]
+                    if cur_it_cnt == 0 or len(inv_items) > cur_it_cnt:
+                        if cur_it_cnt > 0:
+                            conn.execute("DELETE FROM invoice_items WHERE invoice_id = ?", (inv_id,))
                         for lno, it in enumerate(inv_items, start=1):
                             conn.execute(
                                 """
