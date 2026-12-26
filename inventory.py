@@ -94,6 +94,14 @@ def init_inventory_schema(conn) -> None:
         );
 
         CREATE INDEX IF NOT EXISTS idx_inv_adj_prod_date ON inv_adjustments(product_id, adj_date);
+
+        CREATE TABLE IF NOT EXISTS inv_lot_overrides (
+            invoice_item_id INTEGER PRIMARY KEY,
+            product_id INTEGER NOT NULL,
+            target_lot_key INTEGER NOT NULL,
+            note TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
         """
     )
     cols = {r[1] for r in conn.execute("PRAGMA table_info(inv_products)").fetchall()}
@@ -925,7 +933,7 @@ def get_product_stock_card(
 
         rows = conn.execute(
             f"""
-            SELECT i.id AS inv_id, i.direction, i.invoice_date, i.series, i.invoice_no,
+            SELECT i.id AS inv_id, it.id AS item_id, i.direction, i.invoice_date, i.series, i.invoice_no,
                    i.seller_name, i.buyer_name, it.item_name, it.unit, it.quantity, it.unit_price, it.amount, it.total_amount
             FROM invoice_items it
             JOIN invoices i ON i.id = it.invoice_id
@@ -937,6 +945,14 @@ def get_product_stock_card(
             d_inv_p,
         ).fetchall()
 
+        lot_overrides = {
+            r["invoice_item_id"]: int(r["target_lot_key"])
+            for r in conn.execute(
+                "SELECT invoice_item_id, target_lot_key FROM inv_lot_overrides WHERE product_id = ?",
+                (product_id,),
+            ).fetchall()
+        }
+
         for r in rows:
             fac = norm_factors.get(normalize_text(r["item_name"]))
             if fac is None:
@@ -947,6 +963,7 @@ def get_product_stock_card(
             events.append(
                 {
                     "sort_key": f"{r['invoice_date']} {'01' if is_pur else '02'}:{r['inv_id']:08d}",
+                    "item_id": r["item_id"],
                     "date": r["invoice_date"],
                     "kind": "import" if is_pur else "export",
                     "ref": f"{r['series']}-{r['invoice_no']}",
@@ -986,11 +1003,44 @@ def get_product_stock_card(
                 }
             )
 
+        from datetime import date as _date
+
+        def _parse_iso_d(s: str):
+            try:
+                return _date.fromisoformat((s or "")[:10])
+            except Exception:
+                return None
+
+        def _lot_bucket_key(uc_val: int) -> int:
+            return int(round(uc_val / 500.0) * 500) if uc_val > 0 else 0
+
         events.sort(key=lambda e: e["sort_key"])
         running = 0.0
         fifo_lots: list[dict[str, Any]] = []
         last_known_cost = 0
         uncovered_exports: list[dict[str, Any]] = []
+
+        # Pre-register all import lots so manual overrides can target any existing lot in the card
+        for ev in events:
+            q_in = float(ev["qty_in"] or 0.0)
+            if q_in > 0:
+                uc = int(ev["unit_price"] or 0)
+                if uc <= 0 and ev["value"] > 0:
+                    uc = round(ev["value"] / q_in)
+                fifo_lots.append(
+                    {
+                        "date": ev["date"],
+                        "dt": _parse_iso_d(ev["date"]),
+                        "ref": ev["ref"],
+                        "partner": ev["partner"],
+                        "unit_cost": uc,
+                        "lot_key": _lot_bucket_key(uc),
+                        "qty_in": q_in,
+                        "qty_rem": q_in,
+                        "import_event": ev,
+                        "export_slices": [],
+                    }
+                )
 
         for ev in events:
             q_in = float(ev["qty_in"] or 0.0)
@@ -1009,83 +1059,132 @@ def get_product_stock_card(
                     uc = round(ev["value"] / q_in)
                 if uc > 0:
                     last_known_cost = uc
-                fifo_lots.append(
-                    {
-                        "date": ev["date"],
-                        "ref": ev["ref"],
-                        "partner": ev["partner"],
-                        "unit_cost": uc,
-                        "qty_in": q_in,
-                        "qty_rem": q_in,
-                        "import_event": ev,
-                        "export_slices": [],
-                    }
-                )
             elif q_out > 0 and ev["kind"] == "export":
                 sale_uc = int(ev["unit_price"] or 0)
                 if sale_uc <= 0 and ev["value"] > 0:
                     sale_uc = round(ev["value"] / q_out)
+                exp_dt = _parse_iso_d(ev["date"])
+                item_id = ev.get("item_id")
+                ov_key = lot_overrides.get(item_id) if item_id else None
+
                 rem_need = q_out
                 cogs_acc = 0.0
                 used_labels: list[str] = []
-                # Price-aware FIFO: prefer open lots whose import cost is in the same price band as sale_uc
-                # (e.g. sale 41.014đ draws from 39.000đ lot first, NOT an old 25.500đ lot), then oldest FIFO.
-                def _lot_priority(idx_lot):
-                    idx_l, lt = idx_lot
-                    uc_l = lt["unit_cost"]
-                    if sale_uc > 0 and uc_l > 0:
-                        ratio = sale_uc / uc_l
-                        # Tier 0: ideal wholesale margin (0% to +25% above cost)
-                        if 1.0 <= ratio <= 1.25:
-                            return (0, abs(ratio - 1.08), idx_l)
-                        # Tier 1: close price band (-10% to +35%)
-                        if 0.90 <= ratio <= 1.35:
-                            return (1, abs(ratio - 1.08), idx_l)
-                        # Tier 2: fallback by closest price then FIFO
-                        return (2, abs(uc_l - sale_uc), idx_l)
-                    return (3, 0, idx_l)
 
-                ordered_lots = [
-                    lt for _, lt in sorted(
-                        [(i_l, lt) for i_l, lt in enumerate(fifo_lots) if lt["qty_rem"] > 1e-6],
-                        key=_lot_priority,
-                    )
-                ]
-                for lot in ordered_lots:
-                    if rem_need <= 1e-6:
-                        break
-                    if lot["qty_rem"] <= 1e-6:
-                        continue
-                    take = min(lot["qty_rem"], rem_need)
-                    lot["qty_rem"] = round(lot["qty_rem"] - take, 3)
-                    rem_need = round(rem_need - take, 3)
-                    slice_cogs = take * lot["unit_cost"]
-                    slice_rev = round(ev["value"] * (take / q_out)) if q_out > 0 else 0
-                    cogs_acc += slice_cogs
-                    lbl = f"{lot['ref']} ({lot['unit_cost']:,}đ)".replace(",", ".")
-                    if lbl not in used_labels:
-                        used_labels.append(lbl)
-                    lot["export_slices"].append(
+                if ov_key == -1:
+                    # User explicitly removed this export from all lots
+                    uncovered_exports.append(
                         {
+                            "item_id": item_id,
+                            "manual_override": True,
                             "date": ev["date"],
                             "ref": ev["ref"],
                             "partner": ev["partner"],
                             "raw_item_name": ev["raw_item_name"],
-                            "qty": round(take, 3),
+                            "qty": round(q_out, 3),
                             "sale_price": sale_uc,
-                            "revenue": slice_rev,
-                            "cogs": round(slice_cogs),
-                            "profit": slice_rev - round(slice_cogs),
-                            "below_cost": bool(sale_uc > 0 and lot["unit_cost"] > 0 and sale_uc < lot["unit_cost"]),
+                            "revenue": int(ev["value"] or 0),
+                            "cogs": 0,
+                            "profit": 0,
+                            "below_cost": False,
                         }
                     )
+                    rem_need = 0.0
+                elif ov_key is not None and ov_key > 0:
+                    # User explicitly assigned this export to a specific price lot
+                    target_lots = [lt for lt in fifo_lots if lt["lot_key"] == ov_key]
+                    if target_lots:
+                        # Prefer open lot in that price tier, else last lot in that price tier
+                        pick = next((lt for lt in target_lots if lt["qty_rem"] > 1e-6), target_lots[-1])
+                        pick["qty_rem"] = round(pick["qty_rem"] - q_out, 3)
+                        slice_cogs = q_out * pick["unit_cost"]
+                        slice_rev = int(ev["value"] or 0)
+                        cogs_acc += slice_cogs
+                        lbl = f"{pick['ref']} ({pick['unit_cost']:,}đ) [Thủ công]".replace(",", ".")
+                        used_labels.append(lbl)
+                        pick["export_slices"].append(
+                            {
+                                "item_id": item_id,
+                                "manual_override": True,
+                                "date": ev["date"],
+                                "ref": ev["ref"],
+                                "partner": ev["partner"],
+                                "raw_item_name": ev["raw_item_name"],
+                                "qty": round(q_out, 3),
+                                "sale_price": sale_uc,
+                                "revenue": slice_rev,
+                                "cogs": round(slice_cogs),
+                                "profit": slice_rev - round(slice_cogs),
+                                "below_cost": bool(sale_uc > 0 and pick["unit_cost"] > 0 and sale_uc < pick["unit_cost"]),
+                            }
+                        )
+                        rem_need = 0.0
+
                 if rem_need > 1e-6:
-                    fb_cost = last_known_cost
-                    slice_cogs = rem_need * fb_cost
+                    # Strict Price + Date Proximity FIFO:
+                    # Only auto-match open lots imported on/before export date (or within 7d),
+                    # within strict price band (0.85x..1.30x) and reasonable age (<= 150 days).
+                    eligible: list[tuple[tuple, dict[str, Any]]] = []
+                    for i_l, lt in enumerate(fifo_lots):
+                        if lt["qty_rem"] <= 1e-6:
+                            continue
+                        uc_l = lt["unit_cost"]
+                        if exp_dt and lt["dt"]:
+                            age_days = (exp_dt - lt["dt"]).days
+                            if age_days < -7:
+                                continue  # lot imported much later than export
+                            if age_days > 150:
+                                continue  # too old (> 5 months) to auto-match
+                        else:
+                            age_days = 0
+                        if sale_uc > 0 and uc_l > 0:
+                            ratio = sale_uc / uc_l
+                            if ratio < 0.85 or ratio > 1.30:
+                                continue  # price too far apart — do not mismatch
+                            tier = 0 if (1.0 <= ratio <= 1.25) else 1
+                            score = (tier, abs(age_days) // 30, abs(ratio - 1.07), abs(age_days), i_l)
+                        else:
+                            score = (2, abs(age_days) // 30, 0.0, abs(age_days), i_l)
+                        eligible.append((score, lt))
+
+                    eligible.sort(key=lambda x: x[0])
+                    for _, lot in eligible:
+                        if rem_need <= 1e-6:
+                            break
+                        if lot["qty_rem"] <= 1e-6:
+                            continue
+                        take = min(lot["qty_rem"], rem_need)
+                        lot["qty_rem"] = round(lot["qty_rem"] - take, 3)
+                        rem_need = round(rem_need - take, 3)
+                        slice_cogs = take * lot["unit_cost"]
+                        slice_rev = round(ev["value"] * (take / q_out)) if q_out > 0 else 0
+                        cogs_acc += slice_cogs
+                        lbl = f"{lot['ref']} ({lot['unit_cost']:,}đ)".replace(",", ".")
+                        if lbl not in used_labels:
+                            used_labels.append(lbl)
+                        lot["export_slices"].append(
+                            {
+                                "item_id": item_id,
+                                "manual_override": False,
+                                "date": ev["date"],
+                                "ref": ev["ref"],
+                                "partner": ev["partner"],
+                                "raw_item_name": ev["raw_item_name"],
+                                "qty": round(take, 3),
+                                "sale_price": sale_uc,
+                                "revenue": slice_rev,
+                                "cogs": round(slice_cogs),
+                                "profit": slice_rev - round(slice_cogs),
+                                "below_cost": bool(sale_uc > 0 and lot["unit_cost"] > 0 and sale_uc < lot["unit_cost"]),
+                            }
+                        )
+
+                if rem_need > 1e-6:
                     slice_rev = round(ev["value"] * (rem_need / q_out)) if q_out > 0 else 0
-                    cogs_acc += slice_cogs
                     uncovered_exports.append(
                         {
+                            "item_id": item_id,
+                            "manual_override": False,
                             "date": ev["date"],
                             "ref": ev["ref"],
                             "partner": ev["partner"],
@@ -1093,15 +1192,15 @@ def get_product_stock_card(
                             "qty": round(rem_need, 3),
                             "sale_price": sale_uc,
                             "revenue": slice_rev,
-                            "cogs": round(slice_cogs),
-                            "profit": slice_rev - round(slice_cogs),
-                            "below_cost": bool(sale_uc > 0 and fb_cost > 0 and sale_uc < fb_cost),
+                            "cogs": 0,
+                            "profit": 0,
+                            "below_cost": False,
                         }
                     )
-                fifo_uc = round(cogs_acc / q_out) if q_out > 0 else 0
+                fifo_uc = round(cogs_acc / q_out) if (q_out > 0 and cogs_acc > 0) else 0
                 ev["fifo_unit_cost"] = fifo_uc
                 ev["fifo_cogs"] = round(cogs_acc)
-                ev["fifo_profit"] = int(ev["value"] or 0) - round(cogs_acc)
+                ev["fifo_profit"] = (int(ev["value"] or 0) - round(cogs_acc)) if cogs_acc > 0 else 0
                 ev["below_cost"] = bool(sale_uc > 0 and fifo_uc > 0 and sale_uc < fifo_uc)
                 ev["lot_ref"] = ", ".join(used_labels[:3])
 
@@ -1109,11 +1208,11 @@ def get_product_stock_card(
         price_lots_map: dict[int, dict[str, Any]] = {}
         price_lots_order: list[int] = []
         for lot in fifo_lots:
-            # Bucket key: round to nearest 500 VND so e.g. 25.500đ stays exact
-            key = int(round(lot["unit_cost"] / 500.0) * 500) if lot["unit_cost"] > 0 else 0
+            key = lot["lot_key"]
             if key not in price_lots_map:
                 price_lots_order.append(key)
                 price_lots_map[key] = {
+                    "lot_key": key,
                     "unit_cost": lot["unit_cost"],
                     "date_from": lot["date"],
                     "date_to": lot["date"],
@@ -1200,6 +1299,34 @@ def get_product_stock_card(
         "price_lots": price_lots,
         "closing_qty": round(running, 3),
     }
+
+
+def set_inventory_lot_override(
+    invoice_item_id: int,
+    product_id: int,
+    target_lot_key: int | None,
+) -> dict[str, Any]:
+    """Manually assign an export invoice item to a specific price lot, unassign it (-1), or reset to auto (None)."""
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        if target_lot_key is None:
+            conn.execute(
+                "DELETE FROM inv_lot_overrides WHERE invoice_item_id = ?",
+                (invoice_item_id,),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO inv_lot_overrides (invoice_item_id, product_id, target_lot_key, note, updated_at)
+                VALUES (?, ?, ?, '', ?)
+                ON CONFLICT(invoice_item_id) DO UPDATE SET
+                  product_id = excluded.product_id,
+                  target_lot_key = excluded.target_lot_key,
+                  updated_at = excluded.updated_at
+                """,
+                (invoice_item_id, product_id, int(target_lot_key), now_iso()),
+            )
+    return {"ok": True, "invoice_item_id": invoice_item_id, "target_lot_key": target_lot_key}
 
 
 def update_inventory_product(

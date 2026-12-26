@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-26-v91"
+APP_VERSION = "2026-12-26-v92"
 
 from db import (
     BASE_DIR,
@@ -81,6 +81,7 @@ from inventory import (
     merge_inventory_products,
     unmerge_inventory_alias,
     unmerge_all_inventory_products,
+    set_inventory_lot_override,
     set_opening_stock,
     add_inventory_adjustment,
     delete_inventory_adjustment,
@@ -1063,6 +1064,18 @@ class AppHandler(BaseHTTPRequestHandler):
 
             if path == "/api/inventory/product/unmerge-all":
                 return self._send_json(unmerge_all_inventory_products())
+
+            if path == "/api/inventory/lot-override":
+                body = self._read_json_body()
+                raw_k = body.get("target_lot_key")
+                t_key = None if (raw_k is None or raw_k == "") else int(raw_k)
+                return self._send_json(
+                    set_inventory_lot_override(
+                        invoice_item_id=int(body["invoice_item_id"]),
+                        product_id=int(body["product_id"]),
+                        target_lot_key=t_key,
+                    )
+                )
 
             if path == "/api/inventory/opening":
                 body = self._read_json_body()
