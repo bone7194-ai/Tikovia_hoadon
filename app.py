@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-26-v87"
+APP_VERSION = "2026-12-26-v88"
 
 from db import (
     BASE_DIR,
@@ -73,6 +73,7 @@ from exporter import (
 from inventory import (
     init_inventory_schema,
     sync_products_from_invoices,
+    auto_classify_inventory_products,
     get_inventory_summary,
     get_product_stock_card,
     create_inventory_product,
@@ -86,6 +87,7 @@ from inventory import (
     list_inventory_adjustments,
     get_supplier_import_history,
     export_inventory_excel_bytes,
+    export_price_list_excel,
 )
 
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -376,6 +378,15 @@ class AppHandler(BaseHTTPRequestHandler):
                     date_to=d_to,
                     include_opening=inc_op,
                 )
+                return self._send_bytes(
+                    data,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename=fname,
+                )
+            if path == "/api/inventory/export-pricelist":
+                yr = qs.get("year", [""])[0].strip()
+                cat = qs.get("category", [""])[0].strip()
+                data, fname = export_price_list_excel(year=yr, category=cat)
                 return self._send_bytes(
                     data,
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -989,6 +1000,12 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/inventory/sync":
                 return self._send_json(sync_products_from_invoices())
 
+            if path == "/api/inventory/auto-classify":
+                body = self._read_json_body()
+                return self._send_json(
+                    auto_classify_inventory_products(force=bool(body.get("force")))
+                )
+
             if path == "/api/inventory/product/create":
                 body = self._read_json_body()
                 return self._send_json(
@@ -996,7 +1013,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         canonical_name=str(body.get("canonical_name") or ""),
                         sku=str(body.get("sku") or ""),
                         base_unit=str(body.get("base_unit") or "Kg"),
-                        category=str(body.get("category") or "Hàng hóa"),
+                        category=str(body.get("category") or "Thực Phẩm Khác"),
                         sale_price=float(body.get("sale_price") or 0),
                         min_stock=float(body.get("min_stock") or 0),
                         note=str(body.get("note") or ""),
@@ -1011,10 +1028,17 @@ class AppHandler(BaseHTTPRequestHandler):
                         canonical_name=str(body.get("canonical_name") or ""),
                         sku=str(body.get("sku") or ""),
                         base_unit=str(body.get("base_unit") or ""),
-                        category=str(body.get("category") or "Hàng hóa"),
+                        category=str(body.get("category") or "Thực Phẩm Khác"),
+                        sub_group=str(body.get("sub_group") or ""),
+                        packing=str(body.get("packing") or ""),
+                        cost_min=int(body.get("cost_min") or 0),
+                        cost_max=int(body.get("cost_max") or 0),
+                        company_price=float(body.get("company_price") or body.get("sale_price") or 0),
+                        retail_price=float(body.get("retail_price") or 0),
+                        price_tag=str(body.get("price_tag") or ""),
                         track_stock=1 if body.get("track_stock", True) else 0,
                         min_stock=float(body.get("min_stock") or 0),
-                        sale_price=float(body.get("sale_price") or 0),
+                        sale_price=float(body.get("sale_price") or body.get("company_price") or 0),
                         note=str(body.get("note") or ""),
                     )
                 )
@@ -1026,6 +1050,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         source_product_id=int(body["source_product_id"]),
                         target_product_id=int(body["target_product_id"]),
                         conversion_factor=float(body.get("conversion_factor") or 1.0),
+                        force_price_override=bool(body.get("force_price_override")),
                     )
                 )
 

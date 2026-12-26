@@ -99,6 +99,303 @@ def init_inventory_schema(conn) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(inv_products)").fetchall()}
     if "sale_price" not in cols:
         conn.execute("ALTER TABLE inv_products ADD COLUMN sale_price REAL NOT NULL DEFAULT 0")
+    if "sub_group" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN sub_group TEXT DEFAULT ''")
+    if "packing" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN packing TEXT DEFAULT ''")
+    if "cost_min" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN cost_min INTEGER NOT NULL DEFAULT 0")
+    if "cost_max" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN cost_max INTEGER NOT NULL DEFAULT 0")
+    if "company_price" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN company_price REAL NOT NULL DEFAULT 0")
+    if "retail_price" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN retail_price REAL NOT NULL DEFAULT 0")
+    if "price_tag" not in cols:
+        conn.execute("ALTER TABLE inv_products ADD COLUMN price_tag TEXT DEFAULT ''")
+
+
+MAIN_CATEGORIES = [
+    "Thịt Heo Đông Lạnh",
+    "Thịt Gà Đông Lạnh",
+    "Thịt Bò - Trâu Đông Lạnh",
+    "Cá Nội Địa",
+    "Cá Nhập Khẩu",
+    "Thực Phẩm Khác",
+    "Dịch vụ / Chi phí",
+]
+
+_PACKING_RE = re.compile(
+    r"(\d+(?:[.,-]\d+)?\s*(?:kg|gr|g)\s*/\s*(?:thùng|thung|th|t|bao|khay|gói|goi)|\d+(?:-\d+)?\s*/\s*(?:TH|T)\b|\b\d+(?:[.,]\d+)?\s*(?:kg|gr|g)\b|\bMC\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_packing(name: str) -> str:
+    m = _PACKING_RE.search(name or "")
+    if not m:
+        return ""
+    s = re.sub(r"\s+", "", m.group(1)).upper()
+    s = s.replace("THÙNG", "TH").replace("THUNG", "TH").replace("KG/T", "KG/TH")
+    return s
+
+
+def _classify_frozen_product(name: str) -> tuple[str, str, str]:
+    """Auto-classify a frozen food product into (category, sub_group, packing) matching AMQ 3-tier taxonomy."""
+    raw = normalize_nfc(name).strip()
+    norm = normalize_text(raw)
+    pack = _extract_packing(raw)
+    if _is_likely_service_item(raw):
+        return "Dịch vụ / Chi phí", "Dịch vụ / Chi phí", pack
+
+    # 1. Thịt Bò - Trâu Đông Lạnh
+    if any(k in norm for k in ("TRAU", "BUFFALO", "ALANA", "ALLANA", "BLACK GOLD", "ALHILAL", "AIF")) or (
+        any(k in norm for k in ("BO ", " BO", "BEEF", "LOI CO BO", "LOI NAC VAI BO", "MA BO", "BAP BO", "NAM BO", "GAU BO", "SUON BO", "THIT BO", "XUONG ONG BO"))
+        and "BO VIEN" not in norm
+        and "CA BO" not in norm
+        and "BO XOI" not in norm
+    ):
+        if "BO VIEN" in norm:
+            return "Thực Phẩm Khác", "Bò Viên", pack
+        if any(k in norm for k in ("NAM BUNG", "FLANK", "MA 19", "TRAU 19", "1019")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Trâu 19 Nạm Bụng", pack
+        if any(k in norm for k in ("THIT MA", "MA TRAU", "TRAU 21", "TRAU 34")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Trâu 21 Thịt Má", pack
+        if any(k in norm for k in ("NAC VAI", "TRAU 65", "CHUCK")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Trâu 65 Nạc Vai", pack
+        if any(k in norm for k in ("BAP HOA", "SHIN SHANK", "TRAU 60", "M60", "60S")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Trâu 60 Bắp Hoa", pack
+        if any(k in norm for k in ("BAP CA LOC", "TRAU 64", "M64")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Trâu 64 Bắp Cá Lóc", pack
+        if any(k in norm for k in ("DUI GO", "KNUCKLE", "M42", "TRAU 42")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Trâu 42 Đùi Gọ", pack
+        if any(k in norm for k in ("GAN TRAU", "GAN BO", "HOCK TENDON", "TENDON")):
+            return "Thịt Bò - Trâu Đông Lạnh", "Gân Trâu / Bò", pack
+        if "XUONG ONG" in norm:
+            return "Thịt Bò - Trâu Đông Lạnh", "Xương Ống Bò", pack
+        if any(k in norm for k in ("BO", "BEEF")) and "TRAU" not in norm:
+            return "Thịt Bò - Trâu Đông Lạnh", "Thịt Bò", pack
+        return "Thịt Bò - Trâu Đông Lạnh", "Thịt Trâu Khác", pack
+
+    # 2. Thịt Gà Đông Lạnh
+    if any(k in norm for k in ("GA ", " GA", "CHICKEN", "DUI GOC TU", "DUI TOI", "MA DUI", "CANH GA", "CHAN GA", "UC FILLET", "UC GA", "TOI GA", "GOC TU")):
+        if "GA VIEN" in norm:
+            return "Thực Phẩm Khác", "Gà Viên / Xúc Xích", pack
+        if "CANH" in norm:
+            return "Thịt Gà Đông Lạnh", "Cánh Gà", pack
+        if "CHAN" in norm:
+            return "Thịt Gà Đông Lạnh", "Chân Gà", pack
+        if "GOC TU" in norm:
+            return "Thịt Gà Đông Lạnh", "Đùi Góc Tư", pack
+        if "TOI" in norm:
+            return "Thịt Gà Đông Lạnh", "Đùi Tỏi Gà", pack
+        if "MA DUI" in norm:
+            return "Thịt Gà Đông Lạnh", "Má Đùi Gà", pack
+        if any(k in norm for k in ("UC ", "UC GA", "FILLET")):
+            return "Thịt Gà Đông Lạnh", "Ức Gà Fillet", pack
+        if any(k in norm for k in ("NGUYEN CON", "GA NC", "GA DAI", "JUNGWOO", "SINGREEN")):
+            return "Thịt Gà Đông Lạnh", "Gà Nguyên Con", pack
+        if any(k in norm for k in ("ME GA", "TIM GA", "SUN GA", "DA GA", "CO GA")):
+            return "Thịt Gà Đông Lạnh", "Phụ Phẩm Gà", pack
+        return "Thịt Gà Đông Lạnh", "Thịt Gà Khác", pack
+
+    # 3. Thịt Heo Đông Lạnh
+    if any(k in norm for k in (
+        "HEO", "LON", "PORK", "BA CHI", "BA ROI", "COT LET", "SUON BE", "SUON VAI",
+        "SUON SUN", "SUN UC", "SUN MAT TRANG", "MO HEO", "MO LON", "MO LUNG", "DA HEO",
+        "DA LUNG", "LUOI HEO", "TAI HEO", "TIM HEO", "NAC VAI", "NAC DAM", "NAC DUI",
+        "KHOANH BAP", "DUNG SAU", "CHAN GIO", "GIO HEO", "XUONG LUNG", "XUONG ONG",
+        "XUONG UC", "THIT MA", "BAP GIO", "THIT THAN",
+    )):
+        if any(k in norm for k in ("BA CHI", "BA ROI", "BELLY")):
+            return "Thịt Heo Đông Lạnh", "Ba Chỉ Heo", pack
+        if "LUOI" in norm:
+            return "Thịt Heo Đông Lạnh", "Lưỡi Heo", pack
+        if any(k in norm for k in ("NAC DUI", "DUI HEO", "QUA DUI", "CHAN HEO")):
+            return "Thịt Heo Đông Lạnh", "Đùi Heo", pack
+        if "NAC VAI" in norm or "QUA VAI" in norm:
+            return "Thịt Heo Đông Lạnh", "Nạc Vai Heo", pack
+        if "NAC DAM" in norm:
+            return "Thịt Heo Đông Lạnh", "Nạc Dăm", pack
+        if "SUON BE" in norm:
+            return "Thịt Heo Đông Lạnh", "Sườn Bẹ Heo", pack
+        if "SUON VAI" in norm:
+            return "Thịt Heo Đông Lạnh", "Sườn Vai", pack
+        if any(k in norm for k in ("COT LET", "THAN LON", "THAN HEO")):
+            return "Thịt Heo Đông Lạnh", "Sườn Cốt Lết", pack
+        if any(k in norm for k in ("SUON SUN", "SUN UC", "SUN MAT TRANG", "XUONG UC")):
+            return "Thịt Heo Đông Lạnh", "Sườn Sụn Heo", pack
+        if "MO " in norm or "MO LUNG" in norm or "MO HEO" in norm or "MO LON" in norm:
+            return "Thịt Heo Đông Lạnh", "Mỡ Heo", pack
+        if "DA " in norm or "DA HEO" in norm or "DA LUNG" in norm:
+            return "Thịt Heo Đông Lạnh", "Da Heo", pack
+        if "TAI " in norm or "TAI HEO" in norm:
+            return "Thịt Heo Đông Lạnh", "Tai Heo", pack
+        if "MA HEO" in norm or "THIT MA" in norm:
+            return "Thịt Heo Đông Lạnh", "Thịt Má Heo", pack
+        if "TIM " in norm or "TIM HEO" in norm:
+            return "Thịt Heo Đông Lạnh", "Tim Heo", pack
+        if "XUONG LUNG" in norm:
+            return "Thịt Heo Đông Lạnh", "Xương Lưng", pack
+        if "XUONG ONG" in norm:
+            return "Thịt Heo Đông Lạnh", "Xương Ống", pack
+        if "KHOANH BAP" in norm or "BAP GIO" in norm:
+            return "Thịt Heo Đông Lạnh", "Khoanh Bắp Heo", pack
+        if "DUNG SAU" in norm or "DUNG HEO" in norm or "CHAN GIO" in norm or "GIO HEO" in norm:
+            return "Thịt Heo Đông Lạnh", "Dựng / Giò Heo", pack
+        return "Thịt Heo Đông Lạnh", "Thịt Heo Khác", pack
+
+    # 4. Cá Nhập Khẩu (Saba, Hồi, Cam, Nhồng, Thu đao, Mực, Đối, Trứng)
+    if any(k in norm for k in ("SABA", "SA BA", "SHIRAOI", "NAMURA", "FUKUOKA")):
+        return "Cá Nhập Khẩu", "Cá Nục (Saba)", pack
+    if "CA HOI" in norm or "SALMON" in norm:
+        return "Cá Nhập Khẩu", "Cá Hồi", pack
+    if "CA CAM" in norm or "YAMADA" in norm or "HIMI FISH" in norm:
+        return "Cá Nhập Khẩu", "Cá Cam", pack
+    if "CA NHONG" in norm:
+        return "Cá Nhập Khẩu", "Cá Nhồng", pack
+    if "THU DAO" in norm or "SASAYA" in norm:
+        return "Cá Nhập Khẩu", "Cá Thu Đao", pack
+    if "CA TRUNG" in norm or "CAPELIN" in norm or "CONCHE" in norm or "FAROE" in norm:
+        return "Cá Nhập Khẩu", "Cá Trứng", pack
+    if "CA DOI" in norm or "KANEKI" in norm:
+        return "Cá Nhập Khẩu", "Cá Đối", pack
+    if any(k in norm for k in ("MUC ", " MUC", "RAU MUC", "MUC ONG", "MUC VONG", "MUC LA", "BACH TUOC")):
+        return "Cá Nhập Khẩu", "Mực / Bạch Tuộc", pack
+
+    # 5. Cá Nội Địa
+    if any(k in norm for k in ("CA ", "NUC ", "BASA", "DIEU HONG", "BAC MA", "RO PHI")):
+        if "BAC MA" in norm:
+            return "Cá Nội Địa", "Cá Bạc Má", pack
+        if "BASA" in norm or "CA TRA" in norm:
+            return "Cá Nội Địa", "Cá Basa (Tra)", pack
+        if "DIEU HONG" in norm:
+            return "Cá Nội Địa", "Cá Diêu Hồng", pack
+        if "NUC" in norm:
+            return "Cá Nội Địa", "Cá Nục Hoa / Bông", pack
+        if "RO PHI" in norm:
+            return "Cá Nội Địa", "Cá Rô Phi", pack
+        if "CA LOC" in norm:
+            return "Cá Nội Địa", "Cá Lóc", pack
+        if "CA HO" in norm and "CA HOI" not in norm:
+            return "Cá Nội Địa", "Cá Hố", pack
+        if "CA TRAO" in norm:
+            return "Cá Nội Địa", "Cá Tráo", pack
+        if "CA CHAM" in norm:
+            return "Cá Nội Địa", "Cá Chàm (Đồng)", pack
+        if "CA SONG" in norm:
+            return "Cá Nội Địa", "Cá Sòng", pack
+        if "CA CHIM" in norm:
+            return "Cá Nội Địa", "Cá Chim", pack
+        if "CA TRE" in norm:
+            return "Cá Nội Địa", "Cá Trê", pack
+        if "CA MO" in norm:
+            return "Cá Nội Địa", "Cá Mó", pack
+        if "CA NGU" in norm:
+            return "Cá Nội Địa", "Cá Ngừ", pack
+        if "CA NGAN" in norm:
+            return "Cá Nội Địa", "Cá Ngân", pack
+        if "CA COM" in norm:
+            return "Cá Nội Địa", "Cá Cơm", pack
+        if "BONG MOI" in norm:
+            return "Cá Nội Địa", "Cá Bống Mối", pack
+        if "XUONG XANH" in norm:
+            return "Cá Nội Địa", "Cá Xương Xanh", pack
+        if "CA THU" in norm:
+            return "Cá Nội Địa", "Cá Thu", pack
+        return "Cá Nội Địa", "Cá Nội Địa Khác", pack
+
+    # 6. Thực Phẩm Khác
+    if "ECH" in norm:
+        return "Thực Phẩm Khác", "Ếch Đông Lạnh", pack
+    if "KHOAI TAY" in norm:
+        return "Thực Phẩm Khác", "Khoai Tây Sợi", pack
+    if "CHA CA" in norm:
+        return "Thực Phẩm Khác", "Chả Cá Viên", pack
+    if "BO VIEN" in norm:
+        return "Thực Phẩm Khác", "Bò Viên", pack
+    if any(k in norm for k in ("TOM ", " TOM", "CUA ", "NGHEU", "SO ", "OC ", "HAI SAN")):
+        return "Thực Phẩm Khác", "Tôm / Hải Sản", pack
+    if any(k in norm for k in ("XUC XICH", "NEM", "CHA ", "GIO ", "VIEN")):
+        return "Thực Phẩm Khác", "Chả / Viên / Xúc Xích", pack
+
+    return "Thực Phẩm Khác", "Hàng Hóa Khác", pack
+
+
+def auto_classify_inventory_products(force: bool = False) -> dict[str, Any]:
+    """Auto-assign 3-tier category, sub_group, packing, and default ±15% cost price band to products."""
+    updated = 0
+    priced = 0
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        prods = conn.execute("SELECT * FROM inv_products").fetchall()
+        aliases = conn.execute("SELECT product_id, normalized_raw, conversion_factor FROM inv_product_aliases").fetchall()
+        alias_lookup = {a["normalized_raw"]: (a["product_id"], float(a["conversion_factor"] or 1.0)) for a in aliases}
+
+        # Compute average import price (fallback sale price) per product to seed default cost_min / cost_max
+        imp_q: dict[int, float] = {}
+        imp_v: dict[int, int] = {}
+        exp_q: dict[int, float] = {}
+        exp_v: dict[int, int] = {}
+        for r in conn.execute(
+            f"""
+            SELECT i.direction, it.item_name, it.quantity, it.amount, it.total_amount
+            FROM invoice_items it
+            JOIN invoices i ON i.id = it.invoice_id
+            WHERE COALESCE(it.item_name, '') != ''
+              AND COALESCE(i.ledger_status, 'posted') = 'posted'
+              AND {VALID_INV_I_STATUS_SQL}
+            """
+        ).fetchall():
+            hit = alias_lookup.get(normalize_text(r["item_name"]))
+            if not hit:
+                continue
+            pid, fac = hit
+            q = float(r["quantity"] or 0.0) * fac
+            v = int(r["amount"] or r["total_amount"] or 0)
+            if (r["direction"] or "sale") == "purchase":
+                imp_q[pid] = imp_q.get(pid, 0.0) + q
+                imp_v[pid] = imp_v.get(pid, 0) + v
+            else:
+                exp_q[pid] = exp_q.get(pid, 0.0) + q
+                exp_v[pid] = exp_v.get(pid, 0) + v
+
+        for p in prods:
+            pid = p["id"]
+            cur_cat = (p["category"] or "").strip()
+            cur_sub = (p["sub_group"] or "").strip()
+            cur_pack = (p["packing"] or "").strip()
+            cat, sub, pack = _classify_frozen_product(p["canonical_name"])
+
+            new_cat = cat if (force or not cur_cat or cur_cat == "Hàng hóa") else cur_cat
+            new_sub = sub if (force or not cur_sub) else cur_sub
+            new_pack = pack if (force or not cur_pack) else cur_pack
+
+            cmin = int(p["cost_min"] or 0)
+            cmax = int(p["cost_max"] or 0)
+            if (force or (cmin == 0 and cmax == 0)) and new_cat != "Dịch vụ / Chi phí":
+                ref_cost = 0
+                if imp_q.get(pid, 0) > 0 and imp_v.get(pid, 0) > 0:
+                    ref_cost = round(imp_v[pid] / imp_q[pid])
+                elif exp_q.get(pid, 0) > 0 and exp_v.get(pid, 0) > 0:
+                    ref_cost = round(exp_v[pid] / exp_q[pid])
+                if ref_cost > 0:
+                    cmin = max(1000, int(round(ref_cost * 0.85 / 1000.0)) * 1000)
+                    cmax = max(cmin + 1000, int(round(ref_cost * 1.15 / 1000.0)) * 1000)
+                    priced += 1
+
+            if (new_cat, new_sub, new_pack, cmin, cmax) != (cur_cat, cur_sub, cur_pack, int(p["cost_min"] or 0), int(p["cost_max"] or 0)):
+                conn.execute(
+                    """
+                    UPDATE inv_products
+                    SET category = ?, sub_group = ?, packing = ?, cost_min = ?, cost_max = ?
+                    WHERE id = ?
+                    """,
+                    (new_cat, new_sub, new_pack, cmin, cmax, pid),
+                )
+                updated += 1
+
+    return {"ok": True, "updated": updated, "priced": priced, "total": len(prods)}
 
 
 def _is_likely_service_item(item_name: str) -> bool:
@@ -237,17 +534,20 @@ def sync_products_from_invoices() -> dict[str, Any]:
                 is_svc = _is_likely_service_item(raw_name)
                 sku = f"HH-{next_sku_num:04d}" if not is_svc else f"DV-{next_sku_num:04d}"
                 next_sku_num += 1
+                cat, sub, pack = _classify_frozen_product(raw_name)
                 cur = conn.execute(
                     """
-                    INSERT INTO inv_products (sku, canonical_name, normalized_name, base_unit, category, track_stock, min_stock, note, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 0, '', ?)
+                    INSERT INTO inv_products (sku, canonical_name, normalized_name, base_unit, category, sub_group, packing, track_stock, min_stock, note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
                     """,
                     (
                         sku,
                         raw_name,
                         norm_raw,
                         unit,
-                        "Dịch vụ / Chi phí" if is_svc else "Hàng hóa",
+                        cat,
+                        sub,
+                        pack,
                         0 if is_svc else 1,
                         ts,
                     ),
@@ -500,7 +800,13 @@ def get_inventory_summary(
 
             avg_sale_price = round(ev / eq) if eq > 0 else 0
             cfg_sale_price = round(float(p["sale_price"] or 0.0))
-            eff_sale_price = cfg_sale_price if cfg_sale_price > 0 else avg_sale_price
+            comp_price = round(float(p["company_price"] or 0.0))
+            ret_price = round(float(p["retail_price"] or 0.0))
+            if comp_price <= 0 and cfg_sale_price > 0:
+                comp_price = cfg_sale_price
+            if ret_price <= 0 and comp_price > 0:
+                ret_price = round(comp_price * 1.05)
+            eff_sale_price = comp_price if comp_price > 0 else (cfg_sale_price if cfg_sale_price > 0 else avg_sale_price)
 
             items_out.append(
                 {
@@ -508,7 +814,14 @@ def get_inventory_summary(
                     "sku": p["sku"],
                     "canonical_name": p["canonical_name"],
                     "base_unit": p["base_unit"],
-                    "category": p["category"] or "Hàng hóa",
+                    "category": p["category"] or "Thực Phẩm Khác",
+                    "sub_group": p["sub_group"] or "",
+                    "packing": p["packing"] or "",
+                    "cost_min": int(p["cost_min"] or 0),
+                    "cost_max": int(p["cost_max"] or 0),
+                    "company_price": comp_price,
+                    "retail_price": ret_price,
+                    "price_tag": p["price_tag"] or "",
                     "track_stock": int(p["track_stock"]),
                     "min_stock": min_s,
                     "sale_price": eff_sale_price,
@@ -742,7 +1055,14 @@ def update_inventory_product(
     canonical_name: str,
     sku: str = "",
     base_unit: str = "",
-    category: str = "Hàng hóa",
+    category: str = "Thực Phẩm Khác",
+    sub_group: str = "",
+    packing: str = "",
+    cost_min: int = 0,
+    cost_max: int = 0,
+    company_price: float = 0.0,
+    retail_price: float = 0.0,
+    price_tag: str = "",
     track_stock: int = 1,
     min_stock: float = 0.0,
     sale_price: float = 0.0,
@@ -751,13 +1071,17 @@ def update_inventory_product(
     cname = normalize_nfc(canonical_name).strip()
     if not cname:
         raise ValueError("Tên hàng hóa không được trống.")
+    comp_p = float(company_price or sale_price or 0.0)
+    ret_p = float(retail_price or 0.0)
     with get_conn() as conn:
         init_inventory_schema(conn)
         conn.execute(
             """
             UPDATE inv_products
             SET sku = ?, canonical_name = ?, normalized_name = ?, base_unit = ?,
-                category = ?, track_stock = ?, min_stock = ?, sale_price = ?, note = ?
+                category = ?, sub_group = ?, packing = ?, cost_min = ?, cost_max = ?,
+                company_price = ?, retail_price = ?, price_tag = ?,
+                track_stock = ?, min_stock = ?, sale_price = ?, note = ?
             WHERE id = ?
             """,
             (
@@ -765,10 +1089,17 @@ def update_inventory_product(
                 cname,
                 normalize_text(cname),
                 _norm_unit(base_unit),
-                category.strip() or "Hàng hóa",
+                category.strip() or "Thực Phẩm Khác",
+                sub_group.strip(),
+                packing.strip(),
+                max(0, int(cost_min or 0)),
+                max(0, int(cost_max or 0)),
+                comp_p,
+                ret_p,
+                price_tag.strip(),
                 1 if track_stock else 0,
                 float(min_stock or 0.0),
-                float(sale_price or 0.0),
+                float(sale_price or comp_p or 0.0),
                 note.strip(),
                 product_id,
             ),
@@ -964,12 +1295,54 @@ def get_supplier_import_history(
         }
 
 
+def _compute_product_ref_cost(conn, product_id: int) -> int:
+    """Compute weighted average import unit cost (falling back to sale price) for a product."""
+    aliases = conn.execute(
+        "SELECT normalized_raw, conversion_factor FROM inv_product_aliases WHERE product_id = ?",
+        (product_id,),
+    ).fetchall()
+    if not aliases:
+        return 0
+    fac_map = {a["normalized_raw"]: float(a["conversion_factor"] or 1.0) for a in aliases}
+    imp_q = 0.0
+    imp_v = 0
+    exp_q = 0.0
+    exp_v = 0
+    for r in conn.execute(
+        f"""
+        SELECT i.direction, it.item_name, it.quantity, it.amount, it.total_amount
+        FROM invoice_items it
+        JOIN invoices i ON i.id = it.invoice_id
+        WHERE COALESCE(it.item_name, '') != ''
+          AND COALESCE(i.ledger_status, 'posted') = 'posted'
+          AND {VALID_INV_I_STATUS_SQL}
+        """
+    ).fetchall():
+        fac = fac_map.get(normalize_text(r["item_name"]))
+        if fac is None:
+            continue
+        q = float(r["quantity"] or 0.0) * fac
+        v = int(r["amount"] or r["total_amount"] or 0)
+        if (r["direction"] or "sale") == "purchase":
+            imp_q += q
+            imp_v += v
+        else:
+            exp_q += q
+            exp_v += v
+    if imp_q > 0 and imp_v > 0:
+        return round(imp_v / imp_q)
+    if exp_q > 0 and exp_v > 0:
+        return round(exp_v / exp_q)
+    return 0
+
+
 def merge_inventory_products(
     source_product_id: int,
     target_product_id: int,
     conversion_factor: float = 1.0,
+    force_price_override: bool = False,
 ) -> dict[str, Any]:
-    """Merge source_product into target_product (all aliases & adjustments move to target, applying conversion_factor)."""
+    """Merge source_product into target_product, enforcing cost-price range check unless force_price_override=True."""
     if source_product_id == target_product_id:
         raise ValueError("Không thể gộp cùng 1 mặt hàng.")
     fac = float(conversion_factor or 1.0)
@@ -981,6 +1354,35 @@ def merge_inventory_products(
         tgt = conn.execute("SELECT * FROM inv_products WHERE id = ?", (target_product_id,)).fetchone()
         if not src or not tgt:
             raise ValueError("Không tìm thấy mặt hàng nguồn hoặc đích.")
+
+        src_cost_raw = _compute_product_ref_cost(conn, source_product_id)
+        src_cost_adj = round(src_cost_raw / fac) if src_cost_raw > 0 else 0
+        tgt_cost = _compute_product_ref_cost(conn, target_product_id)
+        cmin = int(tgt["cost_min"] or 0)
+        cmax = int(tgt["cost_max"] or 0)
+        if cmin <= 0 and cmax <= 0 and tgt_cost > 0:
+            cmin = round(tgt_cost * 0.80)
+            cmax = round(tgt_cost * 1.20)
+
+        if not force_price_override and src_cost_adj > 0 and (cmin > 0 or cmax > 0):
+            out_low = cmin > 0 and src_cost_adj < cmin
+            out_high = cmax > 0 and src_cost_adj > cmax
+            if out_low or out_high:
+                return {
+                    "ok": False,
+                    "price_mismatch": True,
+                    "source_name": src["canonical_name"],
+                    "target_name": tgt["canonical_name"],
+                    "source_cost": src_cost_adj,
+                    "target_cost": tgt_cost,
+                    "cost_min": cmin,
+                    "cost_max": cmax,
+                    "warning": (
+                        f"Giá vốn của \"{src['canonical_name']}\" ({src_cost_adj:,} đ) "
+                        f"nằm NGOÀI khoảng giá vốn của \"{tgt['canonical_name']}\" "
+                        f"({cmin:,} đ – {cmax:,} đ)!"
+                    ).replace(",", "."),
+                }
 
         conn.execute(
             "UPDATE inv_product_aliases SET product_id = ?, conversion_factor = conversion_factor * ? WHERE product_id = ?",
@@ -1204,3 +1606,159 @@ def export_inventory_excel_bytes(
     wb.save(buf)
     slug = f"Nam_{year}" if year else "Tat_Ca"
     return buf.getvalue(), f"Bao_Cao_Nhap_Xuat_Ton_{slug}.xlsx"
+
+
+def export_price_list_excel(
+    year: str = "",
+    category: str = "",
+    company_title: str = "BẢNG BÁO GIÁ HÀNG HÓA",
+) -> tuple[bytes, str]:
+    """Export AMQ-style 3-tier price list Excel grouped by Main Category -> Sub-Group with Company & Retail prices."""
+    from datetime import datetime
+
+    summary = get_inventory_summary(year=year, include_untracked=False, include_opening=True)
+    items = [it for it in summary["items"] if it.get("category") != "Dịch vụ / Chi phí"]
+    if category and category.strip():
+        items = [it for it in items if (it.get("category") or "") == category.strip()]
+
+    # Order by MAIN_CATEGORIES then sub_group then canonical_name
+    cat_rank = {c: idx for idx, c in enumerate(MAIN_CATEGORIES)}
+    items.sort(
+        key=lambda x: (
+            cat_rank.get(x.get("category") or "", 99),
+            (x.get("sub_group") or "ZZZ").lower(),
+            (x.get("canonical_name") or "").lower(),
+        )
+    )
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Bang Bao Gia"
+
+    today_str = datetime.now().strftime("%d/%m/%Y")
+    thin = Side(style="thin", color="94A3B8")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    navy_fill = PatternFill("solid", fgColor="1E2952")
+    cat_fill = PatternFill("solid", fgColor="D1FAE5")
+    sub_fill = PatternFill("solid", fgColor="ECFDF5")
+    tag_fills = {
+        "changed": PatternFill("solid", fgColor="FEF08A"),  # yellow
+        "promo": PatternFill("solid", fgColor="F5D0FE"),    # pink/magenta
+        "new": PatternFill("solid", fgColor="BAE6FD"),      # light blue
+    }
+
+    title_font = Font(name="Calibri", size=14, bold=True, color="0F172A")
+    sub_title_font = Font(name="Calibri", size=10, italic=True, color="475569")
+    hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    cat_font = Font(name="Calibri", size=11, bold=True, color="064E3B")
+    sub_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+    data_font = Font(name="Calibri", size=10, color="0F172A")
+    price_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+
+    ws.merge_cells("A1:I1")
+    ws["A1"] = f"{company_title} TẠI NGÀY {today_str}"
+    ws["A1"].font = title_font
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    ws.merge_cells("A2:I2")
+    ws["A2"] = "Phân loại theo Nhóm hàng → Dòng hàng • Kèm Quy cách đóng gói, Khoảng giá vốn, Giá KH Công ty & Giá KH Cá nhân"
+    ws["A2"].font = sub_title_font
+    ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[2].height = 19
+
+    headers = [
+        "DÒNG HÀNG",
+        "TÊN HÀNG HÓA",
+        "ĐÓNG GÓI",
+        "ĐVT",
+        "KHOẢNG GIÁ VỐN",
+        "GIÁ VỐN BQ",
+        "GIÁ KH CÔNG TY",
+        "GIÁ KH CÁ NHÂN",
+        "TỒN KHO (SL)",
+    ]
+    ws.append(headers)
+    for ci in range(1, 10):
+        c = ws.cell(3, ci)
+        c.fill = navy_fill
+        c.font = hdr_font
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = border
+    ws.row_dimensions[3].height = 26
+
+    row_idx = 4
+    # Group by category -> sub_group
+    from itertools import groupby
+    for cat_name, cat_iter in groupby(items, key=lambda x: x.get("category") or "Thực Phẩm Khác"):
+        cat_items = list(cat_iter)
+        ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=9)
+        cc = ws.cell(row_idx, 1, cat_name.upper())
+        cc.fill = cat_fill
+        cc.font = cat_font
+        cc.alignment = Alignment(horizontal="center", vertical="center")
+        for ci in range(1, 10):
+            ws.cell(row_idx, ci).border = border
+            ws.cell(row_idx, ci).fill = cat_fill
+        ws.row_dimensions[row_idx].height = 22
+        row_idx += 1
+
+        for sub_name, sub_iter in groupby(cat_items, key=lambda x: x.get("sub_group") or "Khác"):
+            sub_items = list(sub_iter)
+            start_sub_row = row_idx
+            for it in sub_items:
+                cmin = int(it.get("cost_min") or 0)
+                cmax = int(it.get("cost_max") or 0)
+                band_str = f"{cmin:,} – {cmax:,}".replace(",", ".") if (cmin > 0 or cmax > 0) else "—"
+                comp_p = round(float(it.get("company_price") or it.get("sale_price") or 0))
+                ret_p = round(float(it.get("retail_price") or (round(comp_p * 1.05) if comp_p > 0 else 0)))
+                row_vals = [
+                    sub_name,
+                    it.get("canonical_name") or "",
+                    it.get("packing") or "",
+                    it.get("base_unit") or "",
+                    band_str,
+                    int(it.get("avg_unit_cost") or 0),
+                    comp_p,
+                    ret_p,
+                    float(it.get("closing_qty") or 0),
+                ]
+                tag_fill = tag_fills.get(it.get("price_tag") or "")
+                for ci, val in enumerate(row_vals, start=1):
+                    cell = ws.cell(row_idx, ci, val)
+                    cell.border = border
+                    if ci == 1:
+                        cell.fill = sub_fill
+                        cell.font = sub_font
+                        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                    else:
+                        if tag_fill:
+                            cell.fill = tag_fill
+                        cell.font = price_font if ci in (7, 8) else data_font
+                        if ci in (3, 4, 5):
+                            cell.alignment = Alignment(horizontal="center", vertical="center")
+                        elif ci in (6, 7, 8):
+                            cell.number_format = "#,##0"
+                            cell.alignment = Alignment(horizontal="right", vertical="center")
+                        elif ci == 9:
+                            cell.number_format = "#,##0.###"
+                            cell.alignment = Alignment(horizontal="right", vertical="center")
+                        else:
+                            cell.alignment = Alignment(vertical="center", wrap_text=True)
+                ws.row_dimensions[row_idx].height = 20
+                row_idx += 1
+
+            end_sub_row = row_idx - 1
+            if end_sub_row > start_sub_row:
+                ws.merge_cells(start_row=start_sub_row, start_column=1, end_row=end_sub_row, end_column=1)
+
+    widths = {1: 22, 2: 44, 3: 14, 4: 9, 5: 20, 6: 14, 7: 16, 8: 16, 9: 14}
+    for ci, w in widths.items():
+        ws.column_dimensions[get_column_letter(ci)].width = w
+    ws.freeze_panes = "A4"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    dslug = datetime.now().strftime("%Y%m%d")
+    return buf.getvalue(), f"Bang_Bao_Gia_Hang_Hoa_{dslug}.xlsx"
