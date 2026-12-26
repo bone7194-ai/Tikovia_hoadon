@@ -988,14 +988,193 @@ def get_product_stock_card(
 
         events.sort(key=lambda e: e["sort_key"])
         running = 0.0
+        fifo_lots: list[dict[str, Any]] = []
+        last_known_cost = 0
+        uncovered_exports: list[dict[str, Any]] = []
+
         for ev in events:
-            running = round(running + float(ev["qty_in"]) - float(ev["qty_out"]), 3)
+            q_in = float(ev["qty_in"] or 0.0)
+            q_out = float(ev["qty_out"] or 0.0)
+            running = round(running + q_in - q_out, 3)
             ev["running_qty"] = running
+            ev["fifo_unit_cost"] = 0
+            ev["fifo_cogs"] = 0
+            ev["fifo_profit"] = 0
+            ev["below_cost"] = False
+            ev["lot_ref"] = ""
+
+            if q_in > 0:
+                uc = int(ev["unit_price"] or 0)
+                if uc <= 0 and ev["value"] > 0:
+                    uc = round(ev["value"] / q_in)
+                if uc > 0:
+                    last_known_cost = uc
+                fifo_lots.append(
+                    {
+                        "date": ev["date"],
+                        "ref": ev["ref"],
+                        "partner": ev["partner"],
+                        "unit_cost": uc,
+                        "qty_in": q_in,
+                        "qty_rem": q_in,
+                        "import_event": ev,
+                        "export_slices": [],
+                    }
+                )
+            elif q_out > 0 and ev["kind"] == "export":
+                sale_uc = int(ev["unit_price"] or 0)
+                if sale_uc <= 0 and ev["value"] > 0:
+                    sale_uc = round(ev["value"] / q_out)
+                rem_need = q_out
+                cogs_acc = 0.0
+                used_labels: list[str] = []
+                for lot in fifo_lots:
+                    if rem_need <= 1e-6:
+                        break
+                    if lot["qty_rem"] <= 1e-6:
+                        continue
+                    take = min(lot["qty_rem"], rem_need)
+                    lot["qty_rem"] = round(lot["qty_rem"] - take, 3)
+                    rem_need = round(rem_need - take, 3)
+                    slice_cogs = take * lot["unit_cost"]
+                    slice_rev = round(ev["value"] * (take / q_out)) if q_out > 0 else 0
+                    cogs_acc += slice_cogs
+                    lbl = f"{lot['ref']} ({lot['unit_cost']:,}đ)".replace(",", ".")
+                    if lbl not in used_labels:
+                        used_labels.append(lbl)
+                    lot["export_slices"].append(
+                        {
+                            "date": ev["date"],
+                            "ref": ev["ref"],
+                            "partner": ev["partner"],
+                            "raw_item_name": ev["raw_item_name"],
+                            "qty": round(take, 3),
+                            "sale_price": sale_uc,
+                            "revenue": slice_rev,
+                            "cogs": round(slice_cogs),
+                            "profit": slice_rev - round(slice_cogs),
+                            "below_cost": bool(sale_uc > 0 and lot["unit_cost"] > 0 and sale_uc < lot["unit_cost"]),
+                        }
+                    )
+                if rem_need > 1e-6:
+                    fb_cost = last_known_cost
+                    slice_cogs = rem_need * fb_cost
+                    slice_rev = round(ev["value"] * (rem_need / q_out)) if q_out > 0 else 0
+                    cogs_acc += slice_cogs
+                    uncovered_exports.append(
+                        {
+                            "date": ev["date"],
+                            "ref": ev["ref"],
+                            "partner": ev["partner"],
+                            "raw_item_name": ev["raw_item_name"],
+                            "qty": round(rem_need, 3),
+                            "sale_price": sale_uc,
+                            "revenue": slice_rev,
+                            "cogs": round(slice_cogs),
+                            "profit": slice_rev - round(slice_cogs),
+                            "below_cost": bool(sale_uc > 0 and fb_cost > 0 and sale_uc < fb_cost),
+                        }
+                    )
+                fifo_uc = round(cogs_acc / q_out) if q_out > 0 else 0
+                ev["fifo_unit_cost"] = fifo_uc
+                ev["fifo_cogs"] = round(cogs_acc)
+                ev["fifo_profit"] = int(ev["value"] or 0) - round(cogs_acc)
+                ev["below_cost"] = bool(sale_uc > 0 and fifo_uc > 0 and sale_uc < fifo_uc)
+                ev["lot_ref"] = ", ".join(used_labels[:3])
+
+        # Group FIFO lots by import unit_cost (exact / within 500đ) into clean Price Lots
+        price_lots_map: dict[int, dict[str, Any]] = {}
+        price_lots_order: list[int] = []
+        for lot in fifo_lots:
+            # Bucket key: round to nearest 500 VND so e.g. 25.500đ stays exact
+            key = int(round(lot["unit_cost"] / 500.0) * 500) if lot["unit_cost"] > 0 else 0
+            if key not in price_lots_map:
+                price_lots_order.append(key)
+                price_lots_map[key] = {
+                    "unit_cost": lot["unit_cost"],
+                    "date_from": lot["date"],
+                    "date_to": lot["date"],
+                    "import_count": 0,
+                    "import_qty": 0.0,
+                    "import_value": 0,
+                    "export_count": 0,
+                    "export_qty": 0.0,
+                    "export_value": 0,
+                    "cogs": 0,
+                    "profit": 0,
+                    "remaining_qty": 0.0,
+                    "below_cost_count": 0,
+                    "imports": [],
+                    "exports": [],
+                }
+            pl = price_lots_map[key]
+            if lot["date"] and (not pl["date_from"] or lot["date"] < pl["date_from"]):
+                pl["date_from"] = lot["date"]
+            if lot["date"] and lot["date"] > pl["date_to"]:
+                pl["date_to"] = lot["date"]
+            pl["import_count"] += 1
+            pl["import_qty"] = round(pl["import_qty"] + lot["qty_in"], 3)
+            pl["import_value"] += int(lot["import_event"]["value"] or 0)
+            pl["remaining_qty"] = round(pl["remaining_qty"] + lot["qty_rem"], 3)
+            pl["imports"].append(
+                {
+                    "date": lot["date"],
+                    "ref": lot["ref"],
+                    "partner": lot["partner"],
+                    "raw_item_name": lot["import_event"]["raw_item_name"],
+                    "qty": lot["qty_in"],
+                    "unit_price": lot["unit_cost"],
+                    "value": int(lot["import_event"]["value"] or 0),
+                }
+            )
+            for ex in lot["export_slices"]:
+                pl["export_count"] += 1
+                pl["export_qty"] = round(pl["export_qty"] + ex["qty"], 3)
+                pl["export_value"] += ex["revenue"]
+                pl["cogs"] += ex["cogs"]
+                pl["profit"] += ex["profit"]
+                if ex["below_cost"]:
+                    pl["below_cost_count"] += 1
+                if ex["date"] and ex["date"] > pl["date_to"]:
+                    pl["date_to"] = ex["date"]
+                pl["exports"].append(ex)
+
+        price_lots: list[dict[str, Any]] = []
+        for k in price_lots_order:
+            pl = price_lots_map[k]
+            pl["avg_sale_price"] = round(pl["export_value"] / pl["export_qty"]) if pl["export_qty"] > 0 else 0
+            price_lots.append(pl)
+
+        if uncovered_exports:
+            u_qty = round(sum(x["qty"] for x in uncovered_exports), 3)
+            u_rev = sum(x["revenue"] for x in uncovered_exports)
+            price_lots.append(
+                {
+                    "unit_cost": 0,
+                    "uncovered": True,
+                    "date_from": uncovered_exports[0]["date"],
+                    "date_to": uncovered_exports[-1]["date"],
+                    "import_count": 0,
+                    "import_qty": 0.0,
+                    "import_value": 0,
+                    "export_count": len(uncovered_exports),
+                    "export_qty": u_qty,
+                    "export_value": u_rev,
+                    "cogs": 0,
+                    "profit": 0,
+                    "remaining_qty": -u_qty,
+                    "avg_sale_price": round(u_rev / u_qty) if u_qty > 0 else 0,
+                    "below_cost_count": 0,
+                    "imports": [],
+                    "exports": uncovered_exports,
+                }
+            )
 
     return {
         "product": dict(prod),
         "aliases": [dict(a) for a in aliases],
         "events": events,
+        "price_lots": price_lots,
         "closing_qty": round(running, 3),
     }
 

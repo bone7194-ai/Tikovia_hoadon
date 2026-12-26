@@ -2030,7 +2030,11 @@
       </div>
       <div class="modal-body">
         <div id="modal-inv-card-meta" class="muted" style="margin-bottom:10px;"></div>
-        <div class="table-wrap" style="max-height:60vh;">
+        <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+          <button type="button" id="btn-card-tab-ledger" class="btn btn-sm btn-primary" onclick="switchInvCardTab('ledger')">📜 Sổ chi tiết từng HĐ (Giá vốn FIFO)</button>
+          <button type="button" id="btn-card-tab-lots" class="btn btn-sm" onclick="switchInvCardTab('lots')">🏷️ Tách theo Lô / Mức Giá Nhập-Xuất</button>
+        </div>
+        <div id="inv-card-view-ledger" class="table-wrap" style="max-height:58vh;">
           <table>
             <thead>
               <tr>
@@ -2042,14 +2046,17 @@
                 <th class="num">Nhập (SL)</th>
                 <th class="num">Xuất (SL)</th>
                 <th class="num">Tồn lũy kế</th>
-                <th class="num">Đơn giá</th>
+                <th class="num">Đơn giá HĐ</th>
+                <th class="num">Giá vốn lô (FIFO)</th>
+                <th class="num">Lãi / Lỗ</th>
                 <th class="num">Thành tiền</th>
-                <th>Ghi chú</th>
+                <th>Ghi chú / Lô</th>
               </tr>
             </thead>
             <tbody id="tbody-inv-card"></tbody>
           </table>
         </div>
+        <div id="inv-card-view-lots" style="display:none;max-height:58vh;overflow:auto;"></div>
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('modal-inv-card')">Đóng</button>
@@ -7211,6 +7218,80 @@
       }
     }
 
+    let _invCardLastData = null;
+
+    function switchInvCardTab(tab) {
+      const isLots = tab === "lots";
+      document.getElementById("inv-card-view-ledger").style.display = isLots ? "none" : "block";
+      document.getElementById("inv-card-view-lots").style.display = isLots ? "block" : "none";
+      document.getElementById("btn-card-tab-ledger")?.classList.toggle("btn-primary", !isLots);
+      document.getElementById("btn-card-tab-lots")?.classList.toggle("btn-primary", isLots);
+    }
+
+    function renderInvCardLots(lots) {
+      const el = document.getElementById("inv-card-view-lots");
+      if (!el) return;
+      const fmtQ = (v) => Number(v || 0).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
+      if (!lots || !lots.length) {
+        el.innerHTML = `<div class="muted" style="text-align:center;padding:24px;">Chưa có dữ liệu lô nhập - xuất trong kỳ này.</div>`;
+        return;
+      }
+      el.innerHTML = lots.map((lot, idx) => {
+        const isUncov = !!lot.uncovered;
+        const headerBg = isUncov ? "#fef2f2" : (lot.below_cost_count > 0 ? "#fffbeb" : "#ecfdf5");
+        const borderCol = isUncov ? "#fecaca" : (lot.below_cost_count > 0 ? "#fde68a" : "#a7f3d0");
+        const title = isUncov
+          ? `⚠️ Xuất bán chưa có phiếu nhập tương ứng (Âm kho)`
+          : `🏷️ Lô mức giá nhập: ${fmtMoney(lot.unit_cost)} (${fmtDateVN(lot.date_from)} → ${fmtDateVN(lot.date_to)})`;
+        const profitColor = lot.profit >= 0 ? "#047857" : "#b91c1c";
+        const impRows = (lot.imports || []).map(im => `
+          <tr style="background:#f0fdf4;">
+            <td style="white-space:nowrap;">${esc(fmtDateVN(im.date))}</td>
+            <td><span class="badge badge-success">Nhập mua</span></td>
+            <td><code>${esc(im.ref)}</code></td>
+            <td>${esc(im.partner)}</td>
+            <td class="num" style="color:#047857;font-weight:700;">+${fmtQ(im.qty)}</td>
+            <td class="num" style="font-weight:700;">${fmtMoney(im.unit_price)}</td>
+            <td class="num">${fmtMoney(im.value)}</td>
+            <td class="num muted">—</td>
+          </tr>`).join("");
+        const expRows = (lot.exports || []).map(ex => `
+          <tr style="${ex.below_cost ? "background:#fef2f2;" : ""}">
+            <td style="white-space:nowrap;">${esc(fmtDateVN(ex.date))}</td>
+            <td><span class="badge badge-cyan">Xuất bán</span>${ex.below_cost ? ` <span class="badge badge-danger">⚠️ Dưới vốn</span>` : ""}</td>
+            <td><code>${esc(ex.ref)}</code></td>
+            <td>${esc(ex.partner)}</td>
+            <td class="num" style="color:#0e7490;font-weight:700;">-${fmtQ(ex.qty)}</td>
+            <td class="num" style="${ex.below_cost ? "color:#b91c1c;font-weight:700;" : ""}">${fmtMoney(ex.sale_price)}</td>
+            <td class="num">${fmtMoney(ex.revenue)}</td>
+            <td class="num" style="color:${ex.profit >= 0 ? "#047857" : "#b91c1c"};font-weight:700;">${ex.profit >= 0 ? "+" : ""}${fmtMoney(ex.profit)}</td>
+          </tr>`).join("");
+        return `
+        <details ${idx === 0 ? "open" : ""} style="border:1px solid ${borderCol};border-radius:10px;margin-bottom:10px;overflow:hidden;">
+          <summary style="background:${headerBg};padding:10px 14px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;">
+            <strong style="color:#0f172a;">${title}</strong>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;">
+              <span>Nhập: <strong style="color:#047857;">${fmtQ(lot.import_qty)}</strong> (${lot.import_count} HĐ)</span>
+              <span>Xuất: <strong style="color:#0e7490;">${fmtQ(lot.export_qty)}</strong> (${lot.export_count} HĐ${lot.avg_sale_price ? ` • Giá bán TB: ${fmtMoney(lot.avg_sale_price)}` : ""})</span>
+              <span>Còn lô: <strong style="color:${lot.remaining_qty < 0 ? "#b91c1c" : "#0f172a"};">${fmtQ(lot.remaining_qty)}</strong></span>
+              ${!isUncov ? `<span>Lãi lô: <strong style="color:${profitColor};">${lot.profit >= 0 ? "+" : ""}${fmtMoney(lot.profit)}</strong></span>` : ""}
+            </div>
+          </summary>
+          <div style="padding:8px;">
+            <table style="width:100%;font-size:12.5px;">
+              <thead>
+                <tr>
+                  <th>Ngày</th><th>Loại</th><th>Số HĐ</th><th>NCC / Khách hàng</th>
+                  <th class="num">SL</th><th class="num">Đơn giá</th><th class="num">Thành tiền</th><th class="num">Lãi / Lỗ</th>
+                </tr>
+              </thead>
+              <tbody>${impRows}${expRows}</tbody>
+            </table>
+          </div>
+        </details>`;
+      }).join("");
+    }
+
     async function openInvCardModal(pid) {
       const yr = state.activeYear || "";
       const df = document.getElementById("inv-stock-from")?.value || "";
@@ -7218,6 +7299,7 @@
       const incOp = document.getElementById("chk-inv-opening")?.checked ?? true;
       const qs = new URLSearchParams({ year: yr, date_from: df, date_to: dt, include_opening: String(incOp) });
       const d = await api(`/api/inventory/card/${pid}?${qs.toString()}`);
+      _invCardLastData = d;
       const p = d.product;
       document.getElementById("modal-inv-card-title").textContent = `📦 Thẻ Kho: ${p.canonical_name} (${p.sku} • ĐVT: ${p.base_unit || "—"})`;
       const canUnmerge = (d.aliases || []).length > 1;
@@ -7235,8 +7317,14 @@
       const fmtQ = (v) => Number(v || 0).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
       const kindLbl = { opening: '<span class="badge badge-info">Đầu kỳ</span>', import: '<span class="badge badge-success">Nhập mua</span>', export: '<span class="badge badge-cyan">Xuất bán</span>', adjustment: '<span class="badge badge-warn">Điều chỉnh</span>' };
       tbody.innerHTML = (d.events || []).length
-        ? d.events.map(ev => `
-          <tr>
+        ? d.events.map(ev => {
+            const isExp = ev.kind === "export";
+            const profHtml = isExp && ev.fifo_unit_cost > 0
+              ? `<span style="color:${ev.fifo_profit >= 0 ? "#047857" : "#b91c1c"};font-weight:700;">${ev.fifo_profit >= 0 ? "+" : ""}${fmtMoney(ev.fifo_profit)}</span>${ev.below_cost ? ` <span class="badge badge-danger" style="font-size:10px;">Dưới vốn</span>` : ""}`
+              : `<span class="muted">—</span>`;
+            const noteTxt = [ev.note, ev.lot_ref ? `Lô: ${ev.lot_ref}` : ""].filter(Boolean).join(" • ");
+            return `
+          <tr style="${ev.below_cost ? "background:#fef2f2;" : ""}">
             <td style="white-space:nowrap;">${esc(fmtDateVN(ev.date))}</td>
             <td style="white-space:nowrap;">${kindLbl[ev.kind] || esc(ev.kind)}</td>
             <td style="white-space:nowrap;"><code>${esc(ev.ref)}</code></td>
@@ -7245,11 +7333,18 @@
             <td class="num" style="color:#047857;">${ev.qty_in ? fmtQ(ev.qty_in) : ""}</td>
             <td class="num" style="color:#0e7490;">${ev.qty_out ? fmtQ(ev.qty_out) : ""}</td>
             <td class="num" style="color:${ev.running_qty < 0 ? "#b91c1c" : "#0f172a"}; font-weight:700;">${fmtQ(ev.running_qty)}</td>
-            <td class="num">${ev.unit_price ? fmtMoney(ev.unit_price) : ""}</td>
+            <td class="num" style="${ev.below_cost ? "color:#b91c1c;font-weight:700;" : ""}">${ev.unit_price ? fmtMoney(ev.unit_price) : ""}</td>
+            <td class="num muted">${isExp && ev.fifo_unit_cost ? fmtMoney(ev.fifo_unit_cost) : ""}</td>
+            <td class="num" style="white-space:nowrap;">${profHtml}</td>
             <td class="num">${ev.value ? fmtMoney(ev.value) : ""}</td>
-            <td>${esc(ev.note || "")}${ev.adj_id ? ` <button class="btn btn-sm btn-danger" onclick="deleteInvAdj(${ev.adj_id}, ${pid})">Xóa</button>` : ""}</td>
-          </tr>`).join("")
-        : `<tr><td colspan="11" class="muted" style="text-align:center;padding:18px;">Chưa có phát sinh trong kỳ này.</td></tr>`;
+            <td style="font-size:12px;">${esc(noteTxt)}${ev.adj_id ? ` <button class="btn btn-sm btn-danger" onclick="deleteInvAdj(${ev.adj_id}, ${pid})">Xóa</button>` : ""}</td>
+          </tr>`;
+          }).join("")
+        : `<tr><td colspan="13" class="muted" style="text-align:center;padding:18px;">Chưa có phát sinh trong kỳ này.</td></tr>`;
+      const lotsBtn = document.getElementById("btn-card-tab-lots");
+      if (lotsBtn) lotsBtn.textContent = `🏷️ Tách theo Lô / Mức Giá Nhập-Xuất (${(d.price_lots || []).length} lô)`;
+      renderInvCardLots(d.price_lots || []);
+      switchInvCardTab("lots");
       openModal("modal-inv-card");
     }
 
