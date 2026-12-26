@@ -1028,7 +1028,30 @@ def get_product_stock_card(
                 rem_need = q_out
                 cogs_acc = 0.0
                 used_labels: list[str] = []
-                for lot in fifo_lots:
+                # Price-aware FIFO: prefer open lots whose import cost is in the same price band as sale_uc
+                # (e.g. sale 41.014đ draws from 39.000đ lot first, NOT an old 25.500đ lot), then oldest FIFO.
+                def _lot_priority(idx_lot):
+                    idx_l, lt = idx_lot
+                    uc_l = lt["unit_cost"]
+                    if sale_uc > 0 and uc_l > 0:
+                        ratio = sale_uc / uc_l
+                        # Tier 0: ideal wholesale margin (0% to +25% above cost)
+                        if 1.0 <= ratio <= 1.25:
+                            return (0, abs(ratio - 1.08), idx_l)
+                        # Tier 1: close price band (-10% to +35%)
+                        if 0.90 <= ratio <= 1.35:
+                            return (1, abs(ratio - 1.08), idx_l)
+                        # Tier 2: fallback by closest price then FIFO
+                        return (2, abs(uc_l - sale_uc), idx_l)
+                    return (3, 0, idx_l)
+
+                ordered_lots = [
+                    lt for _, lt in sorted(
+                        [(i_l, lt) for i_l, lt in enumerate(fifo_lots) if lt["qty_rem"] > 1e-6],
+                        key=_lot_priority,
+                    )
+                ]
+                for lot in ordered_lots:
                     if rem_need <= 1e-6:
                         break
                     if lot["qty_rem"] <= 1e-6:
