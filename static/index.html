@@ -1766,6 +1766,7 @@
             <button type="button" class="btn btn-primary" onclick="openInvCreateModal()">+ Thêm mới</button>
             <button type="button" class="btn" onclick="syncInventoryProducts()">🔄 Đồng bộ từ HĐ</button>
             <button type="button" class="btn" onclick="autoClassifyInventory()" title="Tự động chia 6 nhóm hàng (Heo, Gà, Bò-Trâu, Cá...) + Dòng hàng + Khoảng giá vốn">🏷️ Tự phân nhóm</button>
+            <button type="button" class="btn btn-danger" onclick="unmergeAllInventoryProducts()" title="Tách toàn bộ các tên hàng đã gộp ra thành mã riêng lẻ để tự gộp lại từ đầu">✂️ Tách hết gộp</button>
             <button type="button" class="btn btn-warn" onclick="openInvAdjModal(null)">📝 Kiểm kho</button>
             <button type="button" class="btn btn-success" onclick="exportPriceListExcel()" title="Xuất Bảng Báo Giá 2 cột (Giá Công ty / Giá Cá nhân) chuẩn mẫu AMQ">📋 Xuất Báo Giá</button>
             <button type="button" class="btn btn-success" onclick="exportInventoryExcel()">📥 Xuất Tồn Kho</button>
@@ -6688,6 +6689,20 @@
       } catch (e) {
         clearTaskStatus("❌ Lỗi phân nhóm");
         alert(e.message || "Lỗi phân nhóm hàng hóa");
+      }
+    }
+
+    async function unmergeAllInventoryProducts() {
+      if (!confirm("✂️ TÁCH HẾT TẤT CẢ CÁC MẶT HÀNG ĐÃ GỘP?\n\nToàn bộ tên hàng đang gộp chung sẽ được tách riêng ra từng mã độc lập để chị tự gộp lại từ đầu.\n(Không mất hóa đơn, không ảnh hưởng công nợ.)")) return;
+      setTaskStatus("Đang tách toàn bộ các mã hàng đã gộp...");
+      try {
+        const res = await api("/api/inventory/product/unmerge-all", { method: "POST" });
+        toast(`✅ Đã tách xong ${res.split_aliases} tên hàng từ ${res.affected_products} mã đã gộp!`);
+        await loadInventory();
+        clearTaskStatus("✅ Đã tách hết gộp");
+      } catch (e) {
+        clearTaskStatus("❌ Lỗi tách gộp");
+        alert(e.message || "Lỗi khi tách hết gộp");
       }
     }
 

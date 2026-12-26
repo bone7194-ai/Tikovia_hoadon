@@ -446,67 +446,20 @@ def _loose_product_key(text: str | None) -> str:
 
 
 def sync_products_from_invoices() -> dict[str, Any]:
-    """Scan invoice_items, auto-merge spacing/unit duplicates, and auto-create inv_products + inv_product_aliases."""
+    """Scan invoice_items and auto-create inv_products + inv_product_aliases for any unmapped item names."""
     created_products = 0
     created_aliases = 0
     auto_merged = 0
     with get_conn() as conn:
         init_inventory_schema(conn)
 
-        # Step 1: Auto-merge existing products that differ only by spacing/unit formatting (e.g. '10 kg' vs '10kg')
-        existing_prods = conn.execute(
-            """
-            SELECT p.id, p.canonical_name, p.normalized_name,
-                   (SELECT COUNT(*) FROM inv_product_aliases a WHERE a.product_id = p.id) AS acnt
-            FROM inv_products p
-            ORDER BY acnt DESC, p.id ASC
-            """
-        ).fetchall()
-        loose_groups: dict[str, list[Any]] = {}
-        for p in existing_prods:
-            lk = _loose_product_key(p["canonical_name"]) or p["normalized_name"]
-            if lk:
-                loose_groups.setdefault(lk, []).append(p)
-        for lk, grp in loose_groups.items():
-            if len(grp) < 2:
-                continue
-            keeper_id = grp[0]["id"]
-            for dup in grp[1:]:
-                dup_id = dup["id"]
-                conn.execute(
-                    "UPDATE inv_product_aliases SET product_id = ? WHERE product_id = ?",
-                    (keeper_id, dup_id),
-                )
-                conn.execute(
-                    "UPDATE inv_adjustments SET product_id = ? WHERE product_id = ?",
-                    (keeper_id, dup_id),
-                )
-                for op in conn.execute(
-                    "SELECT * FROM inv_opening_stock WHERE product_id = ?", (dup_id,)
-                ).fetchall():
-                    exists_op = conn.execute(
-                        "SELECT id FROM inv_opening_stock WHERE product_id = ? AND fiscal_year = ?",
-                        (keeper_id, op["fiscal_year"]),
-                    ).fetchone()
-                    if not exists_op:
-                        conn.execute(
-                            "UPDATE inv_opening_stock SET product_id = ? WHERE id = ?",
-                            (keeper_id, op["id"]),
-                        )
-                conn.execute("DELETE FROM inv_products WHERE id = ?", (dup_id,))
-                auto_merged += 1
-
         alias_map = {
             r["normalized_raw"]: r["product_id"]
             for r in conn.execute("SELECT normalized_raw, product_id FROM inv_product_aliases").fetchall()
         }
         prod_by_norm: dict[str, int] = {}
-        prod_by_loose: dict[str, int] = {}
         for r in conn.execute("SELECT id, canonical_name, normalized_name FROM inv_products ORDER BY id ASC").fetchall():
             prod_by_norm[r["normalized_name"]] = r["id"]
-            lk = _loose_product_key(r["canonical_name"]) or r["normalized_name"]
-            if lk and lk not in prod_by_loose:
-                prod_by_loose[lk] = r["id"]
         next_sku_num = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM inv_products").fetchone()[0] or 0) + 1
 
         rows = conn.execute(
@@ -527,9 +480,8 @@ def sync_products_from_invoices() -> dict[str, Any]:
             norm_raw = normalize_text(raw_name)
             if not norm_raw or norm_raw in alias_map:
                 continue
-            loose_raw = _loose_product_key(raw_name)
             unit = _norm_unit(r["unit"])
-            pid = prod_by_norm.get(norm_raw) or (prod_by_loose.get(loose_raw) if loose_raw else None)
+            pid = prod_by_norm.get(norm_raw)
             if pid is None:
                 is_svc = _is_likely_service_item(raw_name)
                 sku = f"HH-{next_sku_num:04d}" if not is_svc else f"DV-{next_sku_num:04d}"
@@ -554,8 +506,6 @@ def sync_products_from_invoices() -> dict[str, Any]:
                 )
                 pid = cur.lastrowid
                 prod_by_norm[norm_raw] = pid
-                if loose_raw:
-                    prod_by_loose[loose_raw] = pid
                 created_products += 1
 
             conn.execute(
@@ -1449,6 +1399,85 @@ def unmerge_inventory_alias(alias_id: int) -> dict[str, Any]:
                     (rem["raw_item_name"], rem["normalized_raw"], parent_id),
                 )
     return {"ok": True, "new_product_id": new_pid, "sku": sku, "raw_item_name": raw_name}
+
+
+def unmerge_all_inventory_products() -> dict[str, Any]:
+    """Split ALL merged product aliases back into individual standalone inv_products so user can re-merge cleanly."""
+    split_aliases = 0
+    affected_products = 0
+    with get_conn() as conn:
+        init_inventory_schema(conn)
+        prods = conn.execute(
+            """
+            SELECT p.*, (SELECT COUNT(*) FROM inv_product_aliases a WHERE a.product_id = p.id) AS acnt
+            FROM inv_products p
+            WHERE (SELECT COUNT(*) FROM inv_product_aliases a WHERE a.product_id = p.id) > 1
+            """
+        ).fetchall()
+        next_sku_num = (conn.execute("SELECT COALESCE(MAX(id), 0) FROM inv_products").fetchone()[0] or 0) + 1
+        ts = now_iso()
+
+        for p in prods:
+            pid = p["id"]
+            aliases = conn.execute(
+                "SELECT * FROM inv_product_aliases WHERE product_id = ? ORDER BY id ASC",
+                (pid,),
+            ).fetchall()
+            if len(aliases) <= 1:
+                continue
+            affected_products += 1
+            # Keep the alias matching canonical_name (if present), otherwise the first alias
+            p_norm = normalize_text(p["canonical_name"])
+            keeper = next((a for a in aliases if a["normalized_raw"] == p_norm), aliases[0])
+            conn.execute(
+                "UPDATE inv_product_aliases SET conversion_factor = 1.0 WHERE id = ?",
+                (keeper["id"],),
+            )
+            conn.execute(
+                "UPDATE inv_products SET canonical_name = ?, normalized_name = ? WHERE id = ?",
+                (keeper["raw_item_name"], keeper["normalized_raw"], pid),
+            )
+            for a in aliases:
+                if a["id"] == keeper["id"]:
+                    continue
+                raw_name = a["raw_item_name"]
+                norm_raw = a["normalized_raw"]
+                is_svc = _is_likely_service_item(raw_name)
+                sku = f"HH-{next_sku_num:04d}" if not is_svc else f"DV-{next_sku_num:04d}"
+                next_sku_num += 1
+                cat, sub, pack = _classify_frozen_product(raw_name)
+                unit = a["raw_unit"] or p["base_unit"] or ""
+                cur = conn.execute(
+                    """
+                    INSERT INTO inv_products (sku, canonical_name, normalized_name, base_unit, category, sub_group, packing, track_stock, min_stock, note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
+                    """,
+                    (
+                        sku,
+                        raw_name,
+                        norm_raw,
+                        unit,
+                        cat,
+                        sub,
+                        pack,
+                        0 if is_svc else 1,
+                        ts,
+                    ),
+                )
+                new_pid = cur.lastrowid
+                conn.execute(
+                    "UPDATE inv_product_aliases SET product_id = ?, conversion_factor = 1.0 WHERE id = ?",
+                    (new_pid, a["id"]),
+                )
+                split_aliases += 1
+
+    # Re-seed cost_min / cost_max for newly separated products
+    auto_classify_inventory_products(force=False)
+    return {
+        "ok": True,
+        "affected_products": affected_products,
+        "split_aliases": split_aliases,
+    }
 
 
 def set_opening_stock(
