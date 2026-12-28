@@ -2102,7 +2102,7 @@
             <table style="width:100%;">
               <thead>
                 <tr>
-                  <th style="width:42px;text-align:center;">Chọn</th>
+                  <th id="th-inv-merge-sel" style="width:46px;text-align:center;">Chọn</th>
                   <th style="width:92px;">Mã HH</th>
                   <th style="min-width:260px;">Tên hàng hóa</th>
                   <th style="width:60px;">ĐVT</th>
@@ -2126,7 +2126,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('modal-inv-merge')">Hủy</button>
-        <button class="btn btn-primary" onclick="submitInvMerge()">Xác nhận Gộp</button>
+        <button id="btn-submit-inv-merge" class="btn btn-primary" onclick="submitInvMerge()">Xác nhận Gộp</button>
       </div>
     </div>
   </div>
@@ -7452,45 +7452,69 @@
     }
 
     let _invMergePickedId = null;
+    let _invMergePickedIds = new Set();
+    let _invMergeVisibleIds = [];
 
-    function toggleInvMergeFullscreen() {
-      const box = document.getElementById("modal-inv-merge-box");
-      const btn = document.getElementById("btn-inv-merge-expand");
-      const wrap = document.getElementById("inv-merge-list-wrap");
-      if (!box) return;
-      const expanded = box.dataset.expanded === "1";
-      if (expanded) {
-        box.dataset.expanded = "0";
-        box.style.width = "min(1220px, 95vw)";
-        box.style.height = "";
-        if (wrap) wrap.style.height = "360px";
-        if (btn) btn.textContent = "⤢ Mở rộng toàn màn hình";
+    function _isInvMergeMulti() {
+      return (document.getElementById("inv-merge-mode")?.value || "push") === "pull";
+    }
+
+    function _updateInvMergeSelectionUI() {
+      const multi = _isInvMergeMulti();
+      const badge = document.getElementById("inv-merge-picked-badge");
+      const btn = document.getElementById("btn-submit-inv-merge");
+      if (multi) {
+        const cnt = _invMergePickedIds.size;
+        if (badge) {
+          badge.innerHTML = cnt > 0
+            ? `<span style="color:#1d4ed8;font-weight:700;">✅ Đã tích chọn: ${cnt} mặt hàng</span> <button type="button" class="btn btn-sm" style="padding:1px 6px;font-size:11px;margin-left:4px;" onclick="_invMergePickedIds.clear(); _updateInvMergeSelectionUI();">Bỏ chọn hết</button>`
+            : `<span>Tích chọn 1 hoặc nhiều mặt hàng để gộp cùng lúc</span>`;
+        }
+        if (btn) btn.textContent = cnt > 0 ? `Xác nhận Gộp (${cnt} mặt hàng)` : "Xác nhận Gộp";
+        const chkAll = document.getElementById("chk-inv-merge-all");
+        if (chkAll) {
+          chkAll.checked = _invMergeVisibleIds.length > 0 && _invMergeVisibleIds.every(id => _invMergePickedIds.has(id));
+        }
       } else {
-        box.dataset.expanded = "1";
-        box.style.width = "98vw";
-        box.style.height = "94vh";
-        if (wrap) wrap.style.height = "58vh";
-        if (btn) btn.textContent = "⤡ Thu gọn";
+        const picked = _invItems.find(x => x.id === _invMergePickedId);
+        if (badge) {
+          badge.innerHTML = picked
+            ? `<span style="color:#1d4ed8;font-weight:700;">Đã chọn: ${esc(picked.sku)} — ${esc(picked.canonical_name)}</span>`
+            : `<span>Chưa chọn mặt hàng nào</span>`;
+        }
+        if (btn) btn.textContent = "Xác nhận Gộp";
       }
+      document.querySelectorAll("#tbody-inv-merge-options tr[data-pid]").forEach(tr => {
+        const pid = Number(tr.dataset.pid);
+        const isSel = multi ? _invMergePickedIds.has(pid) : (_invMergePickedId === pid);
+        tr.style.background = isSel ? "#dbeafe" : "";
+        const inp = tr.querySelector("input[type=checkbox], input[type=radio]");
+        if (inp) inp.checked = isSel;
+      });
+    }
+
+    function toggleAllInvMergeCandidates(checked) {
+      if (!_isInvMergeMulti()) return;
+      _invMergeVisibleIds.forEach(id => {
+        if (checked) _invMergePickedIds.add(id);
+        else _invMergePickedIds.delete(id);
+      });
+      _updateInvMergeSelectionUI();
     }
 
     function selectInvMergeCandidate(id) {
+      if (_isInvMergeMulti()) {
+        if (id) {
+          if (_invMergePickedIds.has(id)) _invMergePickedIds.delete(id);
+          else _invMergePickedIds.add(id);
+        }
+        _updateInvMergeSelectionUI();
+        return;
+      }
       _invMergePickedId = id;
       const hid = document.getElementById("inv-merge-target-id");
       if (hid) hid.value = String(id || "");
-      const picked = _invItems.find(x => x.id === id);
-      const badge = document.getElementById("inv-merge-picked-badge");
-      if (badge) {
-        badge.innerHTML = picked
-          ? `<span style="color:#1d4ed8;font-weight:700;">Đã chọn: ${esc(picked.sku)} — ${esc(picked.canonical_name)}</span>`
-          : `<span>Chưa chọn mặt hàng nào</span>`;
-      }
-      document.querySelectorAll("#tbody-inv-merge-options tr[data-pid]").forEach(tr => {
-        const isSel = Number(tr.dataset.pid) === id;
-        tr.style.background = isSel ? "#dbeafe" : "";
-        const rad = tr.querySelector("input[type=radio]");
-        if (rad) rad.checked = isSel;
-      });
+      _updateInvMergeSelectionUI();
     }
 
     function _invEffectiveCost(x) {
@@ -7546,18 +7570,30 @@
       list.sort((a, b) => scoreOf(b) - scoreOf(a) || a.canonical_name.localeCompare(b.canonical_name));
       const tbody = document.getElementById("tbody-inv-merge-options");
       if (!tbody) return;
+      const multi = _isInvMergeMulti();
+      const thSel = document.getElementById("th-inv-merge-sel");
+      if (thSel) {
+        thSel.innerHTML = multi
+          ? `<input type="checkbox" id="chk-inv-merge-all" title="Tích chọn / bỏ chọn tất cả đang hiện" onchange="toggleAllInvMergeCandidates(this.checked)" />`
+          : "Chọn";
+      }
+      const shown = list.slice(0, 300);
+      _invMergeVisibleIds = shown.map(x => x.id);
       const fmtQ = (v) => Number(v || 0).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
-      tbody.innerHTML = list.length
-        ? list.slice(0, 300).map(x => {
-            const isSel = _invMergePickedId === x.id;
+      tbody.innerHTML = shown.length
+        ? shown.map(x => {
+            const isSel = multi ? _invMergePickedIds.has(x.id) : (_invMergePickedId === x.id);
             const impP = x.last_import_price || (x.import_qty > 0 ? x.avg_unit_cost : 0);
             const expP = x.last_export_price || x.avg_sale_price || 0;
             const okBand = _invIsCostInBand(x, anchor);
             const bandBadge = okBand === true
               ? `<span class="badge badge-success">✅ Đúng giá</span>`
               : (okBand === false ? `<span class="badge badge-danger">⚠️ Lệch giá</span>` : `<span class="muted">—</span>`);
+            const ctrl = multi
+              ? `<input type="checkbox" ${isSel ? "checked" : ""} onclick="event.stopPropagation();selectInvMergeCandidate(${x.id})" />`
+              : `<input type="radio" name="inv-merge-rad" ${isSel ? "checked" : ""} onclick="event.stopPropagation();selectInvMergeCandidate(${x.id})" />`;
             return `<tr data-pid="${x.id}" onclick="selectInvMergeCandidate(${x.id})" style="cursor:pointer;${isSel ? "background:#dbeafe;" : ""}">
-              <td style="text-align:center;"><input type="radio" name="inv-merge-rad" ${isSel ? "checked" : ""} onclick="event.stopPropagation();selectInvMergeCandidate(${x.id})" /></td>
+              <td style="text-align:center;">${ctrl}</td>
               <td style="white-space:nowrap;"><code>${esc(x.sku)}</code></td>
               <td style="white-space:normal;line-height:1.35;font-weight:500;">${esc(x.canonical_name)}${x.sub_group ? ` <span class="muted" style="font-size:11px;">(${esc(x.sub_group)})</span>` : ""}</td>
               <td style="white-space:nowrap;">${esc(x.base_unit || "—")}</td>
@@ -7570,6 +7606,28 @@
             </tr>`;
           }).join("")
         : `<tr><td colspan="10" class="muted" style="text-align:center;padding:18px;">(Không tìm thấy mặt hàng phù hợp trong khoảng giá vốn này — bỏ tích "🔒 Chỉ hiện hàng đúng khoảng giá vốn" nếu muốn xem tất cả)</td></tr>`;
+      _updateInvMergeSelectionUI();
+    }
+
+    function toggleInvMergeFullscreen() {
+      const box = document.getElementById("modal-inv-merge-box");
+      const btn = document.getElementById("btn-inv-merge-expand");
+      const wrap = document.getElementById("inv-merge-list-wrap");
+      if (!box) return;
+      const expanded = box.dataset.expanded === "1";
+      if (expanded) {
+        box.dataset.expanded = "0";
+        box.style.width = "min(1220px, 95vw)";
+        box.style.height = "";
+        if (wrap) wrap.style.height = "360px";
+        if (btn) btn.textContent = "⤢ Mở rộng toàn màn hình";
+      } else {
+        box.dataset.expanded = "1";
+        box.style.width = "98vw";
+        box.style.height = "94vh";
+        if (wrap) wrap.style.height = "58vh";
+        if (btn) btn.textContent = "⤡ Thu gọn";
+      }
     }
 
     function openInvMergeModal(srcId) {
@@ -7577,6 +7635,7 @@
       if (!src) return;
       _invMergeAnchorId = srcId;
       _invMergePickedId = null;
+      _invMergePickedIds = new Set();
       const [bMin, bMax] = _invCostBand(src);
       const bandInfo = (bMin > 0 || bMax > 0) ? ` • 🔒 Khoảng giá vốn: ${fmtMoney(bMin)} – ${fmtMoney(bMax)}` : "";
       document.getElementById("inv-merge-src-id").value = String(srcId);
@@ -7587,7 +7646,6 @@
       document.getElementById("inv-merge-src-name").innerHTML = `${esc(src.sku)} — ${esc(src.canonical_name)} (ĐVT: ${esc(src.base_unit || "—")})<div class="muted" style="font-weight:500;font-size:12px;margin-top:3px;">${esc(_invMergeInfoLine(src))}${esc(bandInfo)}</div>`;
       document.getElementById("inv-merge-factor").value = "1";
       document.getElementById("inv-merge-search").value = "";
-      selectInvMergeCandidate(null);
       renderInvMergeOptions();
       openModal("modal-inv-merge");
     }
@@ -7597,35 +7655,87 @@
       if (!tgt) return;
       _invMergeAnchorId = targetId;
       _invMergePickedId = null;
+      _invMergePickedIds = new Set();
       const [bMin, bMax] = _invCostBand(tgt);
       const bandInfo = (bMin > 0 || bMax > 0) ? ` • 🔒 Khoảng giá vốn: ${fmtMoney(bMin)} – ${fmtMoney(bMax)}` : "";
       document.getElementById("inv-merge-src-id").value = String(targetId);
       document.getElementById("inv-merge-target-id").value = "";
       document.getElementById("inv-merge-mode").value = "pull";
       document.getElementById("inv-merge-src-label").textContent = "Mặt hàng chuẩn đang giữ lại (Thẻ Kho hiện tại):";
-      document.getElementById("inv-merge-target-label").textContent = "Tìm & chọn Tên hàng trên HĐ nhập/bán muốn gộp VÀO mã này *";
+      document.getElementById("inv-merge-target-label").textContent = "Tích chọn 1 hoặc NHIỀU tên hàng trên HĐ nhập/bán muốn gộp VÀO mã này *";
       document.getElementById("inv-merge-src-name").innerHTML = `${esc(tgt.sku)} — ${esc(tgt.canonical_name)} (ĐVT: ${esc(tgt.base_unit || "—")})<div class="muted" style="font-weight:500;font-size:12px;margin-top:3px;">${esc(_invMergeInfoLine(tgt))}${esc(bandInfo)}</div>`;
       document.getElementById("inv-merge-factor").value = "1";
       document.getElementById("inv-merge-search").value = "";
-      selectInvMergeCandidate(null);
       renderInvMergeOptions();
       openModal("modal-inv-merge");
     }
 
     async function submitInvMerge(forceOverride = false) {
       const anchorId = Number(document.getElementById("inv-merge-src-id").value);
-      const pickedId = Number(document.getElementById("inv-merge-target-id").value);
       const mode = document.getElementById("inv-merge-mode")?.value || "push";
       const fac = Number(document.getElementById("inv-merge-factor").value || 1);
+
+      if (mode === "pull") {
+        const ids = [..._invMergePickedIds];
+        if (!ids.length) return alert("Vui lòng tích chọn ít nhất 1 mặt hàng cần gộp.");
+        let mergedCnt = 0;
+        let skippedCnt = 0;
+        setTaskStatus(`Đang gộp ${ids.length} mặt hàng vào mã chuẩn...`);
+        try {
+          for (const srcId of ids) {
+            let res = await api("/api/inventory/product/merge", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                source_product_id: srcId,
+                target_product_id: anchorId,
+                conversion_factor: fac,
+                force_price_override: !!forceOverride,
+              }),
+            });
+            if (res && res.price_mismatch) {
+              const ok = confirm(`⚠️ CẢNH BÁO LỆCH KHOẢNG GIÁ VỐN!\n\n${res.warning}\n\nBấm OK để vẫn gộp mã này, hoặc Cancel để bỏ qua mã này và tiếp tục các mã còn lại.`);
+              if (ok) {
+                res = await api("/api/inventory/product/merge", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    source_product_id: srcId,
+                    target_product_id: anchorId,
+                    conversion_factor: fac,
+                    force_price_override: true,
+                  }),
+                });
+                if (res && res.ok) mergedCnt++;
+              } else {
+                skippedCnt++;
+              }
+            } else if (res && res.ok) {
+              mergedCnt++;
+            }
+          }
+          closeModal("modal-inv-merge");
+          toast(`✅ Đã gộp xong ${mergedCnt} mặt hàng${skippedCnt ? ` (bỏ qua ${skippedCnt} mã lệch giá)` : ""}!`);
+          await loadInventory();
+          if (document.getElementById("modal-inv-card")?.classList.contains("open")) {
+            await openInvCardModal(anchorId);
+          }
+          clearTaskStatus(`✅ Đã gộp ${mergedCnt} mặt hàng`);
+        } catch (e) {
+          clearTaskStatus("❌ Lỗi khi gộp hàng hóa");
+          alert(e.message || "Lỗi khi gộp hàng hóa");
+        }
+        return;
+      }
+
+      const pickedId = Number(document.getElementById("inv-merge-target-id").value);
       if (!pickedId) return alert("Vui lòng chọn mặt hàng cần gộp.");
-      const srcId = mode === "pull" ? pickedId : anchorId;
-      const tgtId = mode === "pull" ? anchorId : pickedId;
       const res = await api("/api/inventory/product/merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          source_product_id: srcId,
-          target_product_id: tgtId,
+          source_product_id: anchorId,
+          target_product_id: pickedId,
           conversion_factor: fac,
           force_price_override: !!forceOverride,
         }),
@@ -7638,9 +7748,6 @@
       closeModal("modal-inv-merge");
       toast("✅ Đã gộp tên hàng hóa thành công!");
       await loadInventory();
-      if (mode === "pull" && document.getElementById("modal-inv-card")?.classList.contains("open")) {
-        await openInvCardModal(tgtId);
-      }
     }
 
     function openInvEditModal(pid) {
