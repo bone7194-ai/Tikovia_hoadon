@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-28-v96"
+APP_VERSION = "2026-12-28-v97"
 
 from db import (
     BASE_DIR,
@@ -1818,11 +1818,74 @@ def _run_startup_retail_consolidation():
         print(f"[AUTO-RETAIL] Lỗi tự động gộp KH cá nhân lẻ: {exc}")
 
 
+def _run_startup_tuyet_2026_migration():
+    """One-time migration: keep 2025 under 'Lê Thị Tuyết', move all 2026+ records & 'LE THI TUYET' alias to 'HỘ KINH DOANH BÉ TUYẾT'."""
+    flag_key = "auto_fix_le_thi_tuyet_2026_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            src = conn.execute(
+                "SELECT id, canonical_name FROM customers WHERE normalized_name = 'LE THI TUYET' ORDER BY CASE WHEN tax_code = '0401838832' THEN 0 ELSE 1 END, id ASC LIMIT 1"
+            ).fetchone()
+            dst = conn.execute(
+                "SELECT id, canonical_name FROM customers WHERE normalized_name = 'HO KINH DOANH BE TUYET' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if not src or not dst or src["id"] == dst["id"]:
+                return
+            src_id, dst_id = src["id"], dst["id"]
+            b_cur = conn.execute(
+                "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND tx_date >= '2026-01-01'",
+                (dst_id, src_id),
+            )
+            i_cur = conn.execute(
+                "UPDATE invoices SET customer_id = ? WHERE customer_id = ? AND invoice_date >= '2026-01-01'",
+                (dst_id, src_id),
+            )
+            mp_moved = 0
+            has_mp = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_payments'").fetchone()
+            if has_mp:
+                mp_cur = conn.execute(
+                    "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND pay_date >= '2026-01-01'",
+                    (dst_id, src_id),
+                )
+                mp_moved = mp_cur.rowcount
+            # Remove conflicting 'LE THI TUYET' alias from personal 2025 customer so future 2026 transfers go to HKD BÉ TUYẾT
+            conn.execute(
+                "DELETE FROM customer_aliases WHERE customer_id = ? AND normalized_alias = 'LE THI TUYET'",
+                (src_id,),
+            )
+            exists_al = conn.execute(
+                "SELECT 1 FROM customer_aliases WHERE customer_id = ? AND normalized_alias = 'LE THI TUYET'",
+                (dst_id,),
+            ).fetchone()
+            if not exists_al:
+                conn.execute(
+                    """
+                    INSERT INTO customer_aliases (customer_id, alias_name, normalized_alias, bank_account, keyword, note, created_at)
+                    VALUES (?, 'LE THI TUYET', 'LE THI TUYET', '', '', 'Chuyển từ Lê Thị Tuyết sang HKD Bé Tuyết từ 2026', ?)
+                    """,
+                    (dst_id, now_iso()),
+                )
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-TUYET-2026] Đã chuyển dữ liệu 2026 từ '{src['canonical_name']}' sang '{dst['canonical_name']}': "
+                f"{b_cur.rowcount} GD NH, {i_cur.rowcount} HĐ, {mp_moved} phiếu thu/bù trừ."
+            )
+    except Exception as exc:
+        print(f"[AUTO-TUYET-2026] Lỗi chuyển dữ liệu Lê Thị Tuyết 2026: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
         init_inventory_schema(_conn)
     _run_startup_retail_consolidation()
+    _run_startup_tuyet_2026_migration()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"
