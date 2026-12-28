@@ -4658,14 +4658,10 @@
         return;
       }
 
-      const REFUND_KEYWORDS = [
-        "hoan tra", "hoan tien", "tra lai", "chuyen lai", "chuyen du",
-        "chuyen thua", "chuyen nham", "ck nham", "ck du", "ck thua",
-        "tra tien du", "tra tien thua", "refund", "hoan lai",
-      ];
+      const REFUND_REGEX = /(?:^|[^a-z0-9])(hoan tra|hoan tien|tra lai|chuyen lai|chuyen du|chuyen thua|chuyen nham|ck nham|ck du|ck thua|tra tien du|tra tien thua|refund|hoan lai)(?:$|[^a-z0-9])/;
       const isRefundText = (b) => {
-        const hay = normVN(`${b.details || ""} ${b.note || ""}`);
-        return REFUND_KEYWORDS.some(k => hay.includes(k));
+        const hay = normVN(b.details || "");
+        return REFUND_REGEX.test(hay);
       };
 
       tbody.innerHTML = slice.map((b, idx) => {

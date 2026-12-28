@@ -3,7 +3,11 @@ from db import get_conn, classify_party_kind, VALID_INVOICE_STATUS_SQL, VALID_IN
 
 
 def _refund_sql(prefix: str = "b.") -> str:
-    det = f"LOWER(COALESCE({prefix}details, '') || ' ' || COALESCE({prefix}note, ''))"
+    # Match whole-word refund phrases ONLY in bank transfer details (not internal accountant note),
+    # so words like "khoản tiền" never falsely match "hoàn tiền".
+    det = (
+        f"(' ' || REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE({prefix}details, '')), '-', ' '), '.', ' '), ',', ' '), '/', ' '), ':', ' ') || ' ')"
+    )
     kws = (
         "hoàn trả", "hoan tra",
         "hoàn tiền", "hoan tien",
@@ -18,7 +22,7 @@ def _refund_sql(prefix: str = "b.") -> str:
         "hoàn lại", "hoan lai",
         "refund",
     )
-    return "(" + " OR ".join(f"{det} LIKE '%{k}%'" for k in kws) + ")"
+    return "(" + " OR ".join(f"{det} LIKE '% {k} %'" for k in kws) + ")"
 
 
 def _date_filter_sql(col: str, year: str, date_from: str, date_to: str) -> tuple[str, list[str]]:
