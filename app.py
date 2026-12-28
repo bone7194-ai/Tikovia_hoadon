@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-28-v101"
+APP_VERSION = "2026-12-28-v102"
 
 from db import (
     BASE_DIR,
@@ -2115,6 +2115,57 @@ def _run_startup_ar_bank_consistency_repair():
         print(f"[AUTO-AR-REPAIR] Lỗi đồng bộ công nợ KH: {exc}")
 
 
+def _run_startup_merge_ngo_viet_bao_to_dong_kinh():
+    """One-time merge: move all invoices, bank_transactions, manual_payments & aliases of 'Ngô Viết Bảo' into 'ĐÔNG KINH'."""
+    flag_key = "auto_merge_ngo_viet_bao_to_dong_kinh_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            src = conn.execute(
+                "SELECT id, canonical_name FROM customers WHERE normalized_name = 'NGO VIET BAO' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            dst = conn.execute(
+                "SELECT id, canonical_name FROM customers WHERE normalized_name LIKE '%DONG KINH%' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if not src or not dst or src["id"] == dst["id"]:
+                return
+            src_id, dst_id = src["id"], dst["id"]
+            i_cur = conn.execute("UPDATE invoices SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id))
+            b_cur = conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id))
+            has_mp = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_payments'").fetchone()
+            mp_cnt = 0
+            if has_mp:
+                mp_cnt = conn.execute("UPDATE manual_payments SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id)).rowcount
+            conn.execute("UPDATE OR IGNORE customer_aliases SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id))
+            conn.execute("DELETE FROM customer_aliases WHERE customer_id = ?", (src_id,))
+            exists_al = conn.execute(
+                "SELECT 1 FROM customer_aliases WHERE customer_id = ? AND normalized_alias = 'NGO VIET BAO'",
+                (dst_id,),
+            ).fetchone()
+            if not exists_al:
+                conn.execute(
+                    """
+                    INSERT INTO customer_aliases (customer_id, alias_name, normalized_alias, bank_account, keyword, note, created_at)
+                    VALUES (?, 'NGO VIET BAO', 'NGO VIET BAO', '', '', 'Gộp Ngô Viết Bảo về Đông Kinh', ?)
+                    """,
+                    (dst_id, now_iso()),
+                )
+            conn.execute("DELETE FROM opening_balances WHERE customer_id = ?", (src_id,))
+            conn.execute("DELETE FROM customers WHERE id = ?", (src_id,))
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-DONG-KINH] Đã gộp '{src['canonical_name']}' về '{dst['canonical_name']}': "
+                f"{i_cur.rowcount} HĐ, {b_cur.rowcount} GD NH, {mp_cnt} phiếu thu."
+            )
+    except Exception as exc:
+        print(f"[AUTO-DONG-KINH] Lỗi gộp Ngô Viết Bảo về Đông Kinh: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2123,6 +2174,7 @@ def main():
     _run_startup_tuyet_2026_migration()
     _run_startup_retail_placeholder_repair()
     _run_startup_ar_bank_consistency_repair()
+    _run_startup_merge_ngo_viet_bao_to_dong_kinh()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"
