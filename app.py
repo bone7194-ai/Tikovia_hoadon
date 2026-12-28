@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-28-v100"
+APP_VERSION = "2026-12-28-v101"
 
 from db import (
     BASE_DIR,
@@ -2024,6 +2024,97 @@ def _run_startup_retail_placeholder_repair():
         print(f"[AUTO-RETAIL-REPAIR] Lỗi khôi phục liên kết khách lẻ: {exc}")
 
 
+def _run_startup_ar_bank_consistency_repair():
+    """One-time global AR consistency repair:
+    1. Sync bank_transactions.customer_id for credit bank tx currently on NULL or retail placeholders
+       that are already matched in reconciliations to a single real customer's sale invoice.
+    2. Merge duplicate 0-invoice customer shells whose normalized_name matches an alias of a real
+       invoiced customer (eliminating split/double-counted ledgers like HKD Thu Huyền vs Hồ Thị Thu Huyền).
+    """
+    flag_key = "auto_repair_ar_bank_consistency_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            retail_ids = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+                ).fetchall()
+            }
+            rids_sql = ",".join(str(x) for x in sorted(retail_ids)) if retail_ids else "-1"
+
+            # Step 1: Sync bank_transactions.customer_id from matched real-customer sale invoices
+            bank_synced = 0
+            cand_banks = conn.execute(
+                f"""
+                SELECT b.id AS bank_id, MIN(i.customer_id) AS real_cid, COUNT(DISTINCT i.customer_id) AS cid_cnt
+                FROM reconciliations m
+                JOIN bank_transactions b ON b.id = m.bank_tx_id
+                JOIN invoices i ON i.id = m.invoice_id
+                WHERE b.credit_amount > 0
+                  AND COALESCE(i.direction, 'sale') = 'sale'
+                  AND (b.customer_id IS NULL OR b.customer_id IN ({rids_sql}))
+                  AND i.customer_id IS NOT NULL
+                  AND i.customer_id NOT IN ({rids_sql})
+                GROUP BY b.id
+                HAVING cid_cnt = 1
+                """
+            ).fetchall()
+            for cb in cand_banks:
+                conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (cb["real_cid"], cb["bank_id"]))
+                bank_synced += 1
+
+            # Step 2: Merge 0-invoice duplicate customer shells into their aliased real invoiced customer
+            shells_merged = 0
+            bank_moved_from_shells = 0
+            # Find pairs (c_empty, c_real) linked by customer_aliases in either direction
+            alias_pairs = conn.execute(
+                f"""
+                SELECT c1.id AS id1, c2.id AS id2
+                FROM customer_aliases a
+                JOIN customers c1 ON c1.normalized_name = a.normalized_alias AND c1.id != a.customer_id
+                JOIN customers c2 ON c2.id = a.customer_id
+                WHERE c1.id NOT IN ({rids_sql}) AND c2.id NOT IN ({rids_sql})
+                """
+            ).fetchall()
+            merged_away: set[int] = set()
+            for pair in alias_pairs:
+                id1, id2 = pair["id1"], pair["id2"]
+                if id1 in merged_away or id2 in merged_away:
+                    continue
+                inv1 = conn.execute("SELECT COUNT(*) FROM invoices WHERE customer_id = ?", (id1,)).fetchone()[0]
+                inv2 = conn.execute("SELECT COUNT(*) FROM invoices WHERE customer_id = ?", (id2,)).fetchone()[0]
+                if inv1 == 0 and inv2 > 0:
+                    empty_id, real_id = id1, id2
+                elif inv2 == 0 and inv1 > 0:
+                    empty_id, real_id = id2, id1
+                else:
+                    continue
+                cur_b = conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ?", (real_id, empty_id))
+                bank_moved_from_shells += cur_b.rowcount
+                has_mp = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_payments'").fetchone()
+                if has_mp:
+                    conn.execute("UPDATE manual_payments SET customer_id = ? WHERE customer_id = ?", (real_id, empty_id))
+                conn.execute("UPDATE OR IGNORE customer_aliases SET customer_id = ? WHERE customer_id = ?", (real_id, empty_id))
+                conn.execute("DELETE FROM customer_aliases WHERE customer_id = ?", (empty_id,))
+                conn.execute("DELETE FROM opening_balances WHERE customer_id = ?", (empty_id,))
+                conn.execute("DELETE FROM customers WHERE id = ?", (empty_id,))
+                merged_away.add(empty_id)
+                shells_merged += 1
+
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-AR-REPAIR] Đã đồng bộ {bank_synced} GD NH đã khớp HĐ về đúng KH & gộp {shells_merged} KH trùng rỗng ({bank_moved_from_shells} GD NH)."
+            )
+    except Exception as exc:
+        print(f"[AUTO-AR-REPAIR] Lỗi đồng bộ công nợ KH: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2031,6 +2122,7 @@ def main():
     _run_startup_retail_consolidation()
     _run_startup_tuyet_2026_migration()
     _run_startup_retail_placeholder_repair()
+    _run_startup_ar_bank_consistency_repair()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"
