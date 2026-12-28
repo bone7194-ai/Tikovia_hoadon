@@ -2417,7 +2417,7 @@
         </div>
         <div class="form-group">
           <label>Ghi chú</label>
-          <input type="text" id="mp-note" placeholder="VD: Thu tiền mặt giao hàng..." />
+          <input type="text" id="mp-note" placeholder="VD: Thu tiền mặt giao hàng..." oninput="this.dataset.userEdited='1'" />
         </div>
       </div>
       <div class="modal-footer">
@@ -6474,16 +6474,36 @@
       await refreshAll();
     }
 
-    function toggleManualPayOffsetOpt() {
-      const ptype = (document.getElementById("mp-type")?.value || "").toLowerCase();
+    function _buildManualPayAutoNote(dir, ptype, ref) {
+      const isPur = dir === "purchase";
+      const low = String(ptype || "").toLowerCase();
+      let prefix = ptype || (isPur ? "Chi tiền mặt" : "Thu tiền mặt");
+      if (low.includes("tiền mặt")) prefix = isPur ? "Chi tiền mặt" : "Thu tiền mặt";
+      else if (low.includes("bù trừ")) prefix = "Bù trừ công nợ";
+      else if (low.includes("tài khoản cá nhân") || low.includes("ck")) prefix = isPur ? "Chi CK tài khoản cá nhân" : "Thu CK tài khoản cá nhân";
+      else if (low.includes("chiết khấu") || low.includes("giảm trừ")) prefix = "Chiết khấu / Giảm trừ";
+      return ref ? `${prefix} cho HĐ ${ref}` : prefix;
+    }
+
+    function toggleManualPayOffsetOpt(forceUpdateNote = true) {
+      const sel = document.getElementById("mp-type");
+      const rawType = sel?.value || "";
+      const ptype = rawType.toLowerCase();
       const wrap = document.getElementById("mp-offset-wrap");
       const lbl = document.getElementById("mp-auto-offset-lbl");
-      if (!wrap) return;
-      const isOffset = ptype.includes("bù trừ");
-      wrap.style.display = isOffset ? "block" : "none";
-      if (lbl) {
-        const opp = state.manualPayDirection === "purchase" ? "Khách hàng (Phải thu)" : "Nhà cung cấp (Phải trả)";
-        lbl.textContent = `Tự động cấn trừ luôn sang bên ${opp} cùng đối tượng này (VD: T&T)`;
+      if (wrap) {
+        const isOffset = ptype.includes("bù trừ");
+        wrap.style.display = isOffset ? "block" : "none";
+        if (lbl) {
+          const opp = state.manualPayDirection === "purchase" ? "Khách hàng (Phải thu)" : "Nhà cung cấp (Phải trả)";
+          lbl.textContent = `Tự động cấn trừ luôn sang bên ${opp} cùng đối tượng này (VD: T&T)`;
+        }
+      }
+      const noteEl = document.getElementById("mp-note");
+      if (noteEl && (forceUpdateNote || !noteEl.dataset.userEdited)) {
+        if (!noteEl.dataset.userEdited || forceUpdateNote === "init") {
+          noteEl.value = _buildManualPayAutoNote(state.manualPayDirection || "sale", rawType, state.manualPayRef || "");
+        }
       }
     }
 
@@ -6493,19 +6513,21 @@
       if (!cid) return alert("Hãy chọn một Khách hàng / Nhà cung cấp trước.");
       state.manualPayDirection = isPur ? "purchase" : "sale";
       state.manualPayCustomerId = cid;
-      const refTxt = (prefill && prefill.ref) ? ` — HĐ ${prefill.ref}` : "";
+      state.manualPayRef = (prefill && prefill.ref) ? prefill.ref : "";
+      const refTxt = state.manualPayRef ? ` — HĐ ${state.manualPayRef}` : "";
       document.getElementById("modal-pay-title").textContent = (isPur ? "Ghi Nhận Chi Tiền Mặt / Bù Trừ NCC" : "Ghi Nhận Thu Tiền Mặt / Bù Trừ") + refTxt;
       document.getElementById("mp-date-lbl").textContent = isPur ? "Ngày chi" : "Ngày thu";
       const submitBtn = document.getElementById("btn-mp-submit");
       if (submitBtn) submitBtn.textContent = isPur ? "Lưu Phiếu Chi" : "Lưu Phiếu Thu";
       document.getElementById("mp-date").value = (prefill && prefill.date) ? prefill.date : new Date().toISOString().slice(0, 10);
       document.getElementById("mp-amount").value = (prefill && prefill.amount > 0) ? Math.round(prefill.amount) : "";
-      document.getElementById("mp-note").value = (prefill && prefill.ref)
-        ? `${isPur ? "Chi" : "Thu"} tiền mặt / bù trừ cho HĐ ${prefill.ref}`
-        : "";
+      const noteEl = document.getElementById("mp-note");
+      if (noteEl) {
+        noteEl.dataset.userEdited = "";
+      }
       const offChk = document.getElementById("mp-auto-offset");
       if (offChk) offChk.checked = true;
-      toggleManualPayOffsetOpt();
+      toggleManualPayOffsetOpt("init");
       openModal("modal-pay");
     }
 
