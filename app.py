@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-28-v98"
+APP_VERSION = "2026-12-28-v99"
 
 from db import (
     BASE_DIR,
@@ -1922,12 +1922,115 @@ def _run_startup_tuyet_2026_migration():
         print(f"[AUTO-TUYET-2026] Lỗi chuyển dữ liệu Lê Thị Tuyết 2026: {exc}")
 
 
+def _run_startup_retail_placeholder_repair():
+    """One-time global repair:
+    1. Rescue bank transactions wrongly stuck on retail placeholders ('Người mua không cung cấp thông tin' / 'BÁN CHO NGƯỜI TIÊU DÙNG')
+       when their extracted_sender matches a real named customer or alias.
+    2. Move retail-placeholder sale invoices already matched in reconciliations to a single real customer's bank tx
+       into that real customer so Customer AR Ledgers accurately reflect both invoices and bank payments.
+    """
+    flag_key = "auto_repair_retail_placeholder_links_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            retail_ids = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+                ).fetchall()
+            }
+            if not retail_ids:
+                return
+            rids_sql = ",".join(str(x) for x in sorted(retail_ids))
+
+            # Build real customer lookup by normalized_name and normalized_alias
+            # Prioritize HKD/Company over personal when both exist (e.g. LE THI TUYET -> HKD BE TUYET for 2026+)
+            tuyet_2025_row = conn.execute(
+                "SELECT id FROM customers WHERE normalized_name = 'LE THI TUYET' ORDER BY CASE WHEN tax_code = '0401838832' THEN 0 ELSE 1 END, id ASC LIMIT 1"
+            ).fetchone()
+            be_tuyet_row = conn.execute(
+                "SELECT id FROM customers WHERE normalized_name = 'HO KINH DOANH BE TUYET' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            tuyet_2025_id = tuyet_2025_row["id"] if tuyet_2025_row else None
+            be_tuyet_id = be_tuyet_row["id"] if be_tuyet_row else None
+
+            real_by_norm: dict[str, int] = {}
+            for r in conn.execute(
+                "SELECT id, normalized_name, customer_type FROM customers ORDER BY CASE WHEN customer_type = 'Cá nhân' THEN 1 ELSE 0 END, id ASC"
+            ).fetchall():
+                if r["id"] not in retail_ids and r["normalized_name"]:
+                    real_by_norm.setdefault(r["normalized_name"], r["id"])
+            for r in conn.execute(
+                """
+                SELECT a.customer_id, a.normalized_alias, c.customer_type
+                FROM customer_aliases a
+                JOIN customers c ON c.id = a.customer_id
+                ORDER BY CASE WHEN c.customer_type = 'Cá nhân' THEN 1 ELSE 0 END, a.id ASC
+                """
+            ).fetchall():
+                if r["customer_id"] not in retail_ids and r["normalized_alias"]:
+                    real_by_norm.setdefault(r["normalized_alias"], r["customer_id"])
+
+            # Step 1: Rescue bank_transactions stuck on retail placeholders
+            bank_rescued = 0
+            for b in conn.execute(
+                f"SELECT id, tx_date, extracted_sender FROM bank_transactions WHERE customer_id IN ({rids_sql}) AND COALESCE(extracted_sender, '') != ''"
+            ).fetchall():
+                ns = normalize_text(b["extracted_sender"])
+                if not ns:
+                    continue
+                target_cid = None
+                if ns == "LE THI TUYET":
+                    if (b["tx_date"] or "") >= "2026-01-01" and be_tuyet_id:
+                        target_cid = be_tuyet_id
+                    elif tuyet_2025_id:
+                        target_cid = tuyet_2025_id
+                elif ns in real_by_norm:
+                    target_cid = real_by_norm[ns]
+                if target_cid:
+                    conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (target_cid, b["id"]))
+                    bank_rescued += 1
+
+            # Step 2: Move retail-placeholder sale invoices matched to a single real customer's bank tx
+            inv_moved = 0
+            cand_rows = conn.execute(
+                f"""
+                SELECT i.id AS inv_id, MIN(b.customer_id) AS real_cid, COUNT(DISTINCT b.customer_id) AS cid_cnt
+                FROM reconciliations m
+                JOIN bank_transactions b ON b.id = m.bank_tx_id
+                JOIN invoices i ON i.id = m.invoice_id
+                WHERE COALESCE(i.direction, 'sale') = 'sale'
+                  AND i.customer_id IN ({rids_sql})
+                  AND b.customer_id IS NOT NULL
+                  AND b.customer_id NOT IN ({rids_sql})
+                GROUP BY i.id
+                HAVING cid_cnt = 1
+                """
+            ).fetchall()
+            for cr in cand_rows:
+                conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (cr["real_cid"], cr["inv_id"]))
+                inv_moved += 1
+
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-RETAIL-REPAIR] Đã khôi phục {bank_rescued} GD ngân hàng bị kẹt ở khách lẻ và chuyển {inv_moved} hóa đơn bán lẻ đã khớp NH về đúng Công nợ Khách hàng."
+            )
+    except Exception as exc:
+        print(f"[AUTO-RETAIL-REPAIR] Lỗi khôi phục liên kết khách lẻ: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
         init_inventory_schema(_conn)
     _run_startup_retail_consolidation()
     _run_startup_tuyet_2026_migration()
+    _run_startup_retail_placeholder_repair()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"

@@ -344,12 +344,22 @@ def run_auto_reconcile(
                 """,
                 (tx_id, inv_id, matched_amt, diff, method, confidence, note, now_iso()),
             )
-            if tx.get("customer_id") and not inv.get("customer_id") and confidence != "needs_alias":
-                conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (tx["customer_id"], inv_id))
-                inv["customer_id"] = tx["customer_id"]
-            elif inv.get("customer_id") and not tx.get("customer_id") and confidence != "needs_alias":
-                conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (inv["customer_id"], tx_id))
-                tx["customer_id"] = inv["customer_id"]
+            retail_ph_ids = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+                ).fetchall()
+            }
+            tx_cid = tx.get("customer_id")
+            inv_cid = inv.get("customer_id")
+            tx_is_real = bool(tx_cid) and tx_cid not in retail_ph_ids
+            inv_is_real = bool(inv_cid) and inv_cid not in retail_ph_ids
+            if tx_is_real and not inv_is_real and confidence != "needs_alias":
+                conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (tx_cid, inv_id))
+                inv["customer_id"] = tx_cid
+            elif inv_is_real and not tx_is_real and confidence != "needs_alias":
+                conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (inv_cid, tx_id))
+                tx["customer_id"] = inv_cid
 
             tx["remaining_credit"] = max(0, rem_tx - matched_amt)
             inv["remaining_amount"] = max(0, rem_inv - (matched_amt + abs(diff)))
