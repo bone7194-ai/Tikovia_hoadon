@@ -1011,8 +1011,11 @@ def get_product_stock_card(
             except Exception:
                 return None
 
-        def _lot_bucket_key(uc_val: int) -> int:
-            return int(round(uc_val / 500.0) * 500) if uc_val > 0 else 0
+        def _lot_bucket_key(inv_date_str: str, uc_val: int) -> int:
+            ym = (inv_date_str or "0000-00")[:7].replace("-", "")
+            ym_int = int(ym) if ym.isdigit() else 0
+            p_bkt = int(round(uc_val / 500.0) * 500) if uc_val > 0 else 0
+            return ym_int * 10_000_000 + min(p_bkt, 9_999_999)
 
         events.sort(key=lambda e: e["sort_key"])
         running = 0.0
@@ -1020,21 +1023,23 @@ def get_product_stock_card(
         last_known_cost = 0
         uncovered_exports: list[dict[str, Any]] = []
 
-        # Pre-register all import lots so manual overrides can target any existing lot in the card
+        # Pre-register all import lots grouped by (YYYY-MM, unit_cost)
         for ev in events:
             q_in = float(ev["qty_in"] or 0.0)
             if q_in > 0:
                 uc = int(ev["unit_price"] or 0)
                 if uc <= 0 and ev["value"] > 0:
                     uc = round(ev["value"] / q_in)
+                ym_lbl = (ev["date"] or "")[:7]
                 fifo_lots.append(
                     {
                         "date": ev["date"],
+                        "ym": ym_lbl,
                         "dt": _parse_iso_d(ev["date"]),
                         "ref": ev["ref"],
                         "partner": ev["partner"],
                         "unit_cost": uc,
-                        "lot_key": _lot_bucket_key(uc),
+                        "lot_key": _lot_bucket_key(ev["date"], uc),
                         "qty_in": q_in,
                         "qty_rem": q_in,
                         "import_event": ev,
@@ -1064,6 +1069,7 @@ def get_product_stock_card(
                 if sale_uc <= 0 and ev["value"] > 0:
                     sale_uc = round(ev["value"] / q_out)
                 exp_dt = _parse_iso_d(ev["date"])
+                exp_ym = (ev["date"] or "")[:7]
                 item_id = ev.get("item_id")
                 ov_key = lot_overrides.get(item_id) if item_id else None
 
@@ -1081,6 +1087,7 @@ def get_product_stock_card(
                             "ref": ev["ref"],
                             "partner": ev["partner"],
                             "raw_item_name": ev["raw_item_name"],
+                            "raw_unit": ev.get("raw_unit") or prod["base_unit"] or "",
                             "qty": round(q_out, 3),
                             "sale_price": sale_uc,
                             "revenue": int(ev["value"] or 0),
@@ -1094,7 +1101,6 @@ def get_product_stock_card(
                     # User explicitly assigned this export to a specific price lot
                     target_lots = [lt for lt in fifo_lots if lt["lot_key"] == ov_key]
                     if target_lots:
-                        # Prefer open lot in that price tier, else last lot in that price tier
                         pick = next((lt for lt in target_lots if lt["qty_rem"] > 1e-6), target_lots[-1])
                         pick["qty_rem"] = round(pick["qty_rem"] - q_out, 3)
                         slice_cogs = q_out * pick["unit_cost"]
@@ -1110,6 +1116,7 @@ def get_product_stock_card(
                                 "ref": ev["ref"],
                                 "partner": ev["partner"],
                                 "raw_item_name": ev["raw_item_name"],
+                                "raw_unit": ev.get("raw_unit") or prod["base_unit"] or "",
                                 "qty": round(q_out, 3),
                                 "sale_price": sale_uc,
                                 "revenue": slice_rev,
@@ -1121,9 +1128,10 @@ def get_product_stock_card(
                         rem_need = 0.0
 
                 if rem_need > 1e-6:
-                    # Strict Price + Date Proximity FIFO:
-                    # Only auto-match open lots imported on/before export date (or within 7d),
-                    # within strict price band (0.85x..1.30x) and reasonable age (<= 150 days).
+                    # Strict Same-Month / Near-Date + Profitable-Price FIFO:
+                    # 1. Never auto-match an export into a lot whose import cost > sale price (giá bán phải >= giá nhập)
+                    # 2. Prefer same month (YYYY-MM) first, then within <= 45 days (max 65 days)
+                    # 3. Within same time window, prefer ideal margin (0%..25% above cost)
                     eligible: list[tuple[tuple, dict[str, Any]]] = []
                     for i_l, lt in enumerate(fifo_lots):
                         if lt["qty_rem"] <= 1e-6:
@@ -1131,20 +1139,23 @@ def get_product_stock_card(
                         uc_l = lt["unit_cost"]
                         if exp_dt and lt["dt"]:
                             age_days = (exp_dt - lt["dt"]).days
-                            if age_days < -7:
-                                continue  # lot imported much later than export
-                            if age_days > 150:
-                                continue  # too old (> 5 months) to auto-match
+                            if age_days < -5:
+                                continue  # lot imported after export
+                            if age_days > 65:
+                                continue  # too old (> ~2 months) to auto-match
                         else:
                             age_days = 0
                         if sale_uc > 0 and uc_l > 0:
+                            if sale_uc < uc_l:
+                                continue  # NEVER auto-match below cost!
                             ratio = sale_uc / uc_l
-                            if ratio < 0.85 or ratio > 1.30:
-                                continue  # price too far apart — do not mismatch
-                            tier = 0 if (1.0 <= ratio <= 1.25) else 1
-                            score = (tier, abs(age_days) // 30, abs(ratio - 1.07), abs(age_days), i_l)
+                            if ratio > 1.30:
+                                continue  # price too far apart
+                            same_month = 0 if (exp_ym and lt["ym"] == exp_ym) else 1
+                            score = (same_month, abs(age_days) // 15, abs(ratio - 1.07), abs(age_days), i_l)
                         else:
-                            score = (2, abs(age_days) // 30, 0.0, abs(age_days), i_l)
+                            same_month = 0 if (exp_ym and lt["ym"] == exp_ym) else 1
+                            score = (same_month + 2, abs(age_days) // 15, 0.0, abs(age_days), i_l)
                         eligible.append((score, lt))
 
                     eligible.sort(key=lambda x: x[0])
@@ -1190,6 +1201,7 @@ def get_product_stock_card(
                             "ref": ev["ref"],
                             "partner": ev["partner"],
                             "raw_item_name": ev["raw_item_name"],
+                            "raw_unit": ev.get("raw_unit") or prod["base_unit"] or "",
                             "qty": round(rem_need, 3),
                             "sale_price": sale_uc,
                             "revenue": slice_rev,
@@ -1205,15 +1217,19 @@ def get_product_stock_card(
                 ev["below_cost"] = bool(sale_uc > 0 and fifo_uc > 0 and sale_uc < fifo_uc)
                 ev["lot_ref"] = ", ".join(used_labels[:3])
 
-        # Group FIFO lots by import unit_cost (exact / within 500đ) into clean Price Lots
+        # Group FIFO lots by (Month YYYY-MM, import unit_cost) into clean Monthly Price Lots
         price_lots_map: dict[int, dict[str, Any]] = {}
         price_lots_order: list[int] = []
         for lot in fifo_lots:
             key = lot["lot_key"]
             if key not in price_lots_map:
                 price_lots_order.append(key)
+                ym_s = lot["ym"] or ""
+                ym_disp = f"{ym_s[5:7]}/{ym_s[0:4]}" if len(ym_s) == 7 else ""
                 price_lots_map[key] = {
                     "lot_key": key,
+                    "ym": ym_s,
+                    "month_label": ym_disp,
                     "unit_cost": lot["unit_cost"],
                     "date_from": lot["date"],
                     "date_to": lot["date"],

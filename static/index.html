@@ -7283,8 +7283,8 @@
         const headerBg = isUncov ? "#fef2f2" : (lot.below_cost_count > 0 ? "#fffbeb" : "#ecfdf5");
         const borderCol = isUncov ? "#fecaca" : (lot.below_cost_count > 0 ? "#fde68a" : "#a7f3d0");
         const title = isUncov
-          ? `⚠️ Xuất bán chưa gán lô / Lệch giá hoặc quá ngày`
-          : `🏷️ Lô mức giá nhập: ${fmtMoney(lot.unit_cost)} (${fmtDateVN(lot.date_from)} → ${fmtDateVN(lot.date_to)})`;
+          ? `⚠️ Xuất bán chưa gán lô (chưa có lô nhập cùng tháng / giá nhập ≤ giá bán)`
+          : `🏷️ Lô Tháng ${lot.month_label || "—"} • Giá nhập: ${fmtMoney(lot.unit_cost)} (${fmtDateVN(lot.date_from)} → ${fmtDateVN(lot.date_to)})`;
         const profitColor = lot.profit >= 0 ? "#047857" : "#b91c1c";
         const impRows = (lot.imports || []).map(im => {
           const u = im.raw_unit || baseUnit;
@@ -7307,7 +7307,7 @@
           const canEdit = !!ex.item_id;
           const lotOpts = realLots
             .filter(rl => isUncov || rl.lot_key !== lot.lot_key)
-            .map(rl => `<option value="${rl.lot_key}">↪ Lô ${fmtMoney(rl.unit_cost)} (${fmtDateVN(rl.date_from)})</option>`)
+            .map(rl => `<option value="${rl.lot_key}">↪ T${rl.month_label || ""} • ${fmtMoney(rl.unit_cost)}</option>`)
             .join("");
           const actHtml = canEdit
             ? `<div style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
