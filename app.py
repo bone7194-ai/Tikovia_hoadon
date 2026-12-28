@@ -16,7 +16,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-28-v97"
+APP_VERSION = "2026-12-28-v98"
 
 from db import (
     BASE_DIR,
@@ -1819,8 +1819,13 @@ def _run_startup_retail_consolidation():
 
 
 def _run_startup_tuyet_2026_migration():
-    """One-time migration: keep 2025 under 'Lê Thị Tuyết', move all 2026+ records & 'LE THI TUYET' alias to 'HỘ KINH DOANH BÉ TUYẾT'."""
-    flag_key = "auto_fix_le_thi_tuyet_2026_v1"
+    """One-time migration:
+    - Ensure all 2025 records stay under 'Lê Thị Tuyết'
+    - Move all 2026+ records & 'LE THI TUYET' alias to 'HỘ KINH DOANH BÉ TUYẾT'
+    - Also move 2026 retail invoices ('Người mua không cung cấp thông tin' / 'BÁN CHO NGƯỜI TIÊU DÙNG')
+      that are already matched in reconciliations to HKD Bé Tuyết's 2026 bank transfers into HKD Bé Tuyết.
+    """
+    flag_key = "auto_fix_le_thi_tuyet_2026_v2"
     try:
         with get_conn() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
@@ -1835,6 +1840,18 @@ def _run_startup_tuyet_2026_migration():
             if not src or not dst or src["id"] == dst["id"]:
                 return
             src_id, dst_id = src["id"], dst["id"]
+
+            # 1. Safeguard: ensure any 2025 (< 2026-01-01) records on HKD Bé Tuyết go back to Lê Thị Tuyết
+            conn.execute(
+                "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND tx_date < '2026-01-01'",
+                (src_id, dst_id),
+            )
+            conn.execute(
+                "UPDATE invoices SET customer_id = ? WHERE customer_id = ? AND invoice_date < '2026-01-01'",
+                (src_id, dst_id),
+            )
+
+            # 2. Move all 2026+ records from Lê Thị Tuyết -> HỘ KINH DOANH BÉ TUYẾT
             b_cur = conn.execute(
                 "UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ? AND tx_date >= '2026-01-01'",
                 (dst_id, src_id),
@@ -1846,12 +1863,37 @@ def _run_startup_tuyet_2026_migration():
             mp_moved = 0
             has_mp = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_payments'").fetchone()
             if has_mp:
+                conn.execute(
+                    "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND pay_date < '2026-01-01'",
+                    (src_id, dst_id),
+                )
                 mp_cur = conn.execute(
                     "UPDATE manual_payments SET customer_id = ? WHERE customer_id = ? AND pay_date >= '2026-01-01'",
                     (dst_id, src_id),
                 )
                 mp_moved = mp_cur.rowcount
-            # Remove conflicting 'LE THI TUYET' alias from personal 2025 customer so future 2026 transfers go to HKD BÉ TUYẾT
+
+            # 3. Pull 2026 retail-placeholder invoices already matched to HKD Bé Tuyết's 2026 bank tx into HKD Bé Tuyết
+            ret_cur = conn.execute(
+                """
+                UPDATE invoices
+                SET customer_id = ?
+                WHERE invoice_date >= '2026-01-01'
+                  AND customer_id IN (
+                      SELECT id FROM customers
+                      WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')
+                  )
+                  AND id IN (
+                      SELECT DISTINCT m.invoice_id
+                      FROM reconciliations m
+                      JOIN bank_transactions b ON b.id = m.bank_tx_id
+                      WHERE b.customer_id = ? AND b.tx_date >= '2026-01-01'
+                  )
+                """,
+                (dst_id, dst_id),
+            )
+
+            # 4. Remove conflicting 'LE THI TUYET' alias from personal 2025 customer; keep on HKD BÉ TUYẾT
             conn.execute(
                 "DELETE FROM customer_aliases WHERE customer_id = ? AND normalized_alias = 'LE THI TUYET'",
                 (src_id,),
@@ -1873,8 +1915,8 @@ def _run_startup_tuyet_2026_migration():
                 (flag_key,),
             )
             print(
-                f"[AUTO-TUYET-2026] Đã chuyển dữ liệu 2026 từ '{src['canonical_name']}' sang '{dst['canonical_name']}': "
-                f"{b_cur.rowcount} GD NH, {i_cur.rowcount} HĐ, {mp_moved} phiếu thu/bù trừ."
+                f"[AUTO-TUYET-2026] Đã đồng bộ Lê Thị Tuyết (2025) & HỘ KINH DOANH BÉ TUYẾT (2026): "
+                f"{b_cur.rowcount} GD NH, {i_cur.rowcount} HĐ 2026, {ret_cur.rowcount} HĐ bán lẻ đã khớp NH, {mp_moved} phiếu thu."
             )
     except Exception as exc:
         print(f"[AUTO-TUYET-2026] Lỗi chuyển dữ liệu Lê Thị Tuyết 2026: {exc}")
