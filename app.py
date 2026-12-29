@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-29-v107"
+APP_VERSION = "2026-12-29-v108"
 
 from db import (
     BASE_DIR,
@@ -974,6 +974,21 @@ class AppHandler(BaseHTTPRequestHandler):
                             keyword=body.get("keyword", ""),
                             note=body.get("note", ""),
                         )
+                        # If adding an alias to a real customer, remove any conflicting alias on retail placeholders
+                        nal = normalize_text(al)
+                        if nal:
+                            conn.execute(
+                                """
+                                DELETE FROM customer_aliases
+                                WHERE normalized_alias = ?
+                                  AND customer_id != ?
+                                  AND customer_id IN (
+                                      SELECT id FROM customers
+                                      WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')
+                                  )
+                                """,
+                                (nal, int(cid)),
+                            )
                     resolved = resolve_bank_customers(conn)
                 return self._send_json({"alias_id": last_aid, "resolved_transactions": resolved})
 
@@ -2331,6 +2346,76 @@ def _run_startup_restore_matched_ignored_bank():
         print(f"[AUTO-RESTORE-IGNORED] Lỗi khôi phục GD bỏ qua: {exc}")
 
 
+def _run_startup_sync_all_aliases_to_ar():
+    """One-time comprehensive sync:
+    1. Remove conflicting aliases on retail placeholders when a real customer has the same alias.
+    2. Restore any bank_transactions explicitly assigned to a real customer from 'ignored'/'debit_ignored'
+       when matched to an invoice or having a customer_id set by user.
+    3. Re-run upgraded resolve_bank_customers(conn) so bank_transactions stuck on NULL or retail placeholders
+       immediately move to their aliased real customer & appear in Customer AR Ledger.
+    """
+    flag_key = "auto_sync_all_aliases_to_ar_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            retail_ids = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+                ).fetchall()
+            }
+            rids_sql = ",".join(str(x) for x in sorted(retail_ids)) if retail_ids else "-1"
+            del_al = conn.execute(
+                f"""
+                DELETE FROM customer_aliases
+                WHERE customer_id IN ({rids_sql})
+                  AND normalized_alias != ''
+                  AND normalized_alias IN (
+                      SELECT normalized_alias FROM customer_aliases WHERE customer_id NOT IN ({rids_sql}) AND normalized_alias != ''
+                      UNION
+                      SELECT normalized_name FROM customers WHERE id NOT IN ({rids_sql}) AND normalized_name != ''
+                  )
+                """
+            ).rowcount
+            rest_in = conn.execute(
+                f"""
+                UPDATE bank_transactions
+                SET tx_category = 'sale_inflow'
+                WHERE credit_amount > 0
+                  AND tx_category IN ('ignored', 'debit_ignored', 'internal_transfer')
+                  AND (
+                      id IN (SELECT DISTINCT bank_tx_id FROM reconciliations)
+                      OR (customer_id IS NOT NULL AND customer_id NOT IN ({rids_sql}))
+                  )
+                """
+            ).rowcount
+            rest_out = conn.execute(
+                f"""
+                UPDATE bank_transactions
+                SET tx_category = 'debit_expense'
+                WHERE debit_amount > 0 AND COALESCE(credit_amount, 0) = 0
+                  AND tx_category IN ('ignored', 'debit_ignored', 'internal_transfer')
+                  AND (
+                      id IN (SELECT DISTINCT bank_tx_id FROM reconciliations)
+                      OR (customer_id IS NOT NULL AND customer_id NOT IN ({rids_sql}))
+                  )
+                """
+            ).rowcount
+            resolved = resolve_bank_customers(conn)
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-SYNC-ALIAS-AR] Đã xóa {del_al} alias trùng trên khách lẻ, khôi phục {rest_in + rest_out} GD bị ẩn, "
+                f"và đồng bộ {resolved} GD ngân hàng vào đúng Công nợ KH/NCC."
+            )
+    except Exception as exc:
+        print(f"[AUTO-SYNC-ALIAS-AR] Lỗi đồng bộ alias vào công nợ: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2342,6 +2427,7 @@ def main():
     _run_startup_merge_ngo_viet_bao_to_dong_kinh()
     _run_startup_fix_false_cross_matches()
     _run_startup_restore_matched_ignored_bank()
+    _run_startup_sync_all_aliases_to_ar()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"

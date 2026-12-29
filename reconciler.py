@@ -47,8 +47,20 @@ def _name_matches(sender: str, buyer_name: str) -> bool:
 
 def resolve_bank_customers(conn) -> int:
     """Assign customer_id on bank transactions using saved customer_aliases and customer canonical names."""
+    retail_ph_ids = {
+        r["id"]
+        for r in conn.execute(
+            "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+        ).fetchall()
+    }
     aliases = conn.execute(
-        "SELECT customer_id, normalized_alias, bank_account, keyword FROM customer_aliases"
+        """
+        SELECT a.customer_id, a.normalized_alias, a.bank_account, a.keyword,
+               CASE WHEN c.normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG') THEN 1 ELSE 0 END AS is_retail
+        FROM customer_aliases a
+        JOIN customers c ON c.id = a.customer_id
+        ORDER BY is_retail DESC, a.id ASC
+        """
     ).fetchall()
     customers = conn.execute(
         "SELECT id, canonical_name, normalized_name, COALESCE(party_role, 'customer') AS party_role FROM customers"
@@ -57,6 +69,8 @@ def resolve_bank_customers(conn) -> int:
     acc_map: dict[str, int] = {}
     alias_name_map: dict[str, int] = {}
     keyword_list: list[tuple[str, int]] = []
+    # Because aliases are ordered with is_retail DESC (retail first, real customers last),
+    # real customer aliases always take precedence over retail placeholder aliases.
     for a in aliases:
         if a["bank_account"] and is_valid_bank_account(a["bank_account"]):
             acc_map[a["bank_account"].strip()] = a["customer_id"]
@@ -70,10 +84,14 @@ def resolve_bank_customers(conn) -> int:
             nk = normalize_text(a["keyword"])
             if nk:
                 keyword_list.append((nk, a["customer_id"]))
+    # Put real-customer keywords ahead of retail keywords
+    keyword_list.sort(key=lambda kv: 1 if kv[1] in retail_ph_ids else 0)
 
     cust_core_map: list[tuple[str, int, str]] = []
     cust_core_padded: list[tuple[str, str, int, str]] = []
     for c in customers:
+        if c["id"] in retail_ph_ids:
+            continue
         cname_raw = str(c["canonical_name"] or "")
         seen_cb: set[str] = set()
         # Always index the FULL canonical name first so names like "T&T" or "A&B" are never shattered.
@@ -97,7 +115,9 @@ def resolve_bank_customers(conn) -> int:
 
     updated = 0
     for tx in txs:
-        if tx["customer_id"] is not None:
+        cur_cid = tx["customer_id"]
+        is_on_retail = cur_cid in retail_ph_ids
+        if cur_cid is not None and not is_on_retail:
             continue
         matched_cid = None
         acc = (tx["counterparty_account"] or "").strip()
@@ -118,7 +138,7 @@ def resolve_bank_customers(conn) -> int:
                     matched_cid = cid
                     break
 
-        if not matched_cid:
+        if not matched_cid and not is_on_retail:
             want_supplier = tx["tx_category"] == "debit_expense"
             # Prefer matching party_role first, then allow 'both' / any.
             # Compare both normalized core AND space-stripped compact core to handle mid-word line wraps (e.g. 'MIN H KHANG' == 'MINH KHANG').
@@ -144,7 +164,7 @@ def resolve_bank_customers(conn) -> int:
                     matched_cid = role_cands[0][3]
                     break
 
-        if not matched_cid and tx["details"]:
+        if not matched_cid and not is_on_retail and tx["details"]:
             # Fast whole-word fallback: match distinctive customer/supplier business names inside transfer details
             # (e.g. when raw_counterparty is blank, truncated, or a bank/gateway name)
             nd_det = normalize_text(tx["details"])
@@ -165,11 +185,27 @@ def resolve_bank_customers(conn) -> int:
                 if not tied_other:
                     matched_cid = top_cid
 
-        if matched_cid:
+        if matched_cid and matched_cid != cur_cid:
+            # Never overwrite a retail placeholder with another retail placeholder
+            if is_on_retail and matched_cid in retail_ph_ids:
+                continue
             conn.execute(
                 "UPDATE bank_transactions SET customer_id = ? WHERE id = ?",
                 (matched_cid, tx["id"]),
             )
+            # If this tx was promoted from retail placeholder to a real customer, also promote any retail-placeholder invoice matched to it
+            if is_on_retail and retail_ph_ids:
+                rph_sql = ",".join(str(x) for x in sorted(retail_ph_ids))
+                conn.execute(
+                    f"""
+                    UPDATE invoices
+                    SET customer_id = ?
+                    WHERE customer_id IN ({rph_sql})
+                      AND COALESCE(direction, 'sale') = 'sale'
+                      AND id IN (SELECT invoice_id FROM reconciliations WHERE bank_tx_id = ?)
+                    """,
+                    (matched_cid, tx["id"]),
+                )
             updated += 1
     return updated
 
