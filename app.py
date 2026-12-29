@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-29-v105"
+APP_VERSION = "2026-12-29-v106"
 
 from db import (
     BASE_DIR,
@@ -732,6 +732,17 @@ class AppHandler(BaseHTTPRequestHandler):
                             "UPDATE bank_transactions SET customer_id = ?, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id = ?",
                             (cid, note, note, tx_id),
                         )
+                        # Detach any old reconciliation linking this bank tx to a DIFFERENT customer's invoice
+                        conn.execute(
+                            """
+                            DELETE FROM reconciliations
+                            WHERE bank_tx_id = ?
+                              AND invoice_id IN (
+                                  SELECT id FROM invoices WHERE customer_id IS NOT NULL AND customer_id != ?
+                              )
+                            """,
+                            (tx_id, cid),
+                        )
                         if save_alias:
                             sender = tx["extracted_sender"] or tx["raw_counterparty"] or ""
                             add_or_update_alias(
@@ -819,14 +830,15 @@ class AppHandler(BaseHTTPRequestHandler):
                     tx = conn.execute("SELECT id, tx_no, customer_id, ledger_target FROM bank_transactions WHERE id = ?", (tx_id,)).fetchone()
                     if not tx:
                         return self._send_json({"error": "Không tìm thấy giao dịch ngân hàng"}, status=404)
+                    del_rec = conn.execute("DELETE FROM reconciliations WHERE bank_tx_id = ?", (tx_id,)).rowcount
                     conn.execute("UPDATE bank_transactions SET customer_id = NULL, ledger_target = '' WHERE id = ?", (tx_id,))
                     log_action(
                         conn, "bank_unassign",
                         f"Gỡ gán GD NH {tx['tx_no']} khỏi công nợ",
-                        f"Bỏ gán customer_id={tx['customer_id']} (vẫn giữ nguyên sao kê NH)",
+                        f"Bỏ gán customer_id={tx['customer_id']} và gỡ {del_rec} liên kết khớp HĐ (vẫn giữ nguyên sao kê NH)",
                         "none", {},
                     )
-                return self._send_json({"ok": True, "bank_tx_id": tx_id})
+                return self._send_json({"ok": True, "bank_tx_id": tx_id, "unmatched_reconciliations": del_rec})
 
             if path == "/api/bank/ledger-target":
                 body = self._read_json_body()
