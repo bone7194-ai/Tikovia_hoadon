@@ -1,4 +1,5 @@
 import base64
+import gzip
 import hmac
 import json
 import mimetypes
@@ -16,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-28-v103"
+APP_VERSION = "2026-12-29-v104"
 
 from db import (
     BASE_DIR,
@@ -175,24 +176,44 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
+    def _should_gzip(self, body: bytes, content_type: str = "application/json") -> bool:
+        if len(body) < 1024:
+            return False
+        ae = (self.headers.get("Accept-Encoding") or "").lower()
+        if "gzip" not in ae:
+            return False
+        ct = (content_type or "").lower()
+        return any(t in ct for t in ("application/json", "text/html", "text/css", "javascript", "text/plain", "text/csv", "svg"))
+
     def _send_json(self, payload: dict | list, status: int = 200):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        use_gz = self._should_gzip(body, "application/json")
+        if use_gz:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
     def _send_bytes(self, data: bytes, content_type: str, filename: str | None = None, status: int = 200):
+        use_gz = (not filename) and self._should_gzip(data, content_type)
+        payload = gzip.compress(data, compresslevel=5) if use_gz else data
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(payload)
 
     def _read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
