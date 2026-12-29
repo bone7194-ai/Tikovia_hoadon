@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-29-v106"
+APP_VERSION = "2026-12-29-v107"
 
 from db import (
     BASE_DIR,
@@ -728,6 +728,11 @@ class AppHandler(BaseHTTPRequestHandler):
                         )
                     if customer_id:
                         cid = int(customer_id)
+                        # If user explicitly assigns a customer/supplier to an 'ignored' bank tx, auto-restore it to active!
+                        if not category and (tx["tx_category"] or "") in ("ignored", "debit_ignored", "internal_transfer"):
+                            is_deb_tx = (tx["debit_amount"] or 0) > 0 and (tx["credit_amount"] or 0) == 0
+                            restored_cat = "debit_expense" if is_deb_tx else "sale_inflow"
+                            conn.execute("UPDATE bank_transactions SET tx_category = ? WHERE id = ?", (restored_cat, tx_id))
                         conn.execute(
                             "UPDATE bank_transactions SET customer_id = ?, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id = ?",
                             (cid, note, note, tx_id),
@@ -2287,6 +2292,45 @@ def _run_startup_fix_false_cross_matches():
         print(f"[AUTO-FIX-CROSS] Lỗi dọn ghép nhầm: {exc}")
 
 
+def _run_startup_restore_matched_ignored_bank():
+    """One-time repair: restore tx_category from 'ignored'/'debit_ignored'/'internal_transfer' to active
+    for any bank transaction that is ALREADY matched in reconciliations (so it appears in AR/AP ledgers)."""
+    flag_key = "auto_restore_matched_ignored_bank_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            c1 = conn.execute(
+                """
+                UPDATE bank_transactions
+                SET tx_category = 'sale_inflow'
+                WHERE credit_amount > 0
+                  AND tx_category IN ('ignored', 'debit_ignored', 'internal_transfer')
+                  AND (
+                      id IN (SELECT DISTINCT bank_tx_id FROM reconciliations)
+                      OR (customer_id IS NOT NULL AND id IN (SELECT id FROM bank_transactions WHERE UPPER(COALESCE(extracted_sender,'')) LIKE '%THE VIEW%'))
+                  )
+                """
+            ).rowcount
+            c2 = conn.execute(
+                """
+                UPDATE bank_transactions
+                SET tx_category = 'debit_expense'
+                WHERE debit_amount > 0 AND COALESCE(credit_amount, 0) = 0
+                  AND tx_category IN ('ignored', 'debit_ignored', 'internal_transfer')
+                  AND id IN (SELECT DISTINCT bank_tx_id FROM reconciliations)
+                """
+            ).rowcount
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(f"[AUTO-RESTORE-IGNORED] Đã khôi phục {c1} GD thu và {c2} GD chi đã ghép HĐ từ trạng thái Bỏ qua sang Hoạt động.")
+    except Exception as exc:
+        print(f"[AUTO-RESTORE-IGNORED] Lỗi khôi phục GD bỏ qua: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2297,6 +2341,7 @@ def main():
     _run_startup_ar_bank_consistency_repair()
     _run_startup_merge_ngo_viet_bao_to_dong_kinh()
     _run_startup_fix_false_cross_matches()
+    _run_startup_restore_matched_ignored_bank()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"

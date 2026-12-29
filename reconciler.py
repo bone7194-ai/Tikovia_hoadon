@@ -1267,6 +1267,12 @@ def manual_match(
                 ctax = next((inv["buyer_tax_code"] for inv in invs if inv["buyer_tax_code"]), "")
             target_cid = find_or_create_customer(conn, canonical_name=cname, tax_code=ctax, party_role=party_role)
 
+        # If this bank tx was previously marked 'ignored'/'debit_ignored'/'internal_transfer',
+        # manually matching it to an invoice means it MUST be active in the ledger!
+        if (tx["tx_category"] or "") in ("ignored", "debit_ignored", "internal_transfer"):
+            new_cat = "debit_expense" if is_purchase else "sale_inflow"
+            conn.execute("UPDATE bank_transactions SET tx_category = ? WHERE id = ?", (new_cat, bank_tx_id))
+
         if target_cid:
             conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (target_cid, bank_tx_id))
             for inv in invs:
