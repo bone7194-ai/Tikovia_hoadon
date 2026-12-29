@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-29-v104"
+APP_VERSION = "2026-12-29-v105"
 
 from db import (
     BASE_DIR,
@@ -2076,6 +2076,7 @@ def _run_startup_ar_bank_consistency_repair():
                 JOIN invoices i ON i.id = m.invoice_id
                 WHERE b.credit_amount > 0
                   AND COALESCE(i.direction, 'sale') = 'sale'
+                  AND COALESCE(m.confidence, '') != 'needs_alias'
                   AND (b.customer_id IS NULL OR b.customer_id IN ({rids_sql}))
                   AND i.customer_id IS NOT NULL
                   AND i.customer_id NOT IN ({rids_sql})
@@ -2187,6 +2188,93 @@ def _run_startup_merge_ngo_viet_bao_to_dong_kinh():
         print(f"[AUTO-DONG-KINH] Lỗi gộp Ngô Viết Bảo về Đông Kinh: {exc}")
 
 
+def _run_startup_fix_false_cross_matches():
+    """One-time cleanup of two false cross-customer match bugs:
+    1. Cross-year explicit_col invoice-number collisions (e.g. 2025 C25MTA-126 matched to 2026 tx, >45 days apart).
+    2. False 'needs_alias' sequence_amount matches where a stranger's bank tx was wrongly attached to a named customer's ledger.
+    """
+    flag_key = "auto_fix_false_cross_matches_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+
+            affected_bank_ids: set[int] = set()
+
+            # 1. Remove cross-year explicit_col collisions (>45 days apart across different years)
+            bad_exp = conn.execute(
+                """
+                SELECT m.id, m.bank_tx_id
+                FROM reconciliations m
+                JOIN invoices i ON i.id = m.invoice_id
+                JOIN bank_transactions b ON b.id = m.bank_tx_id
+                WHERE m.match_method = 'explicit_col'
+                  AND substr(b.tx_date, 1, 4) != substr(i.invoice_date, 1, 4)
+                  AND abs(julianday(b.tx_date) - julianday(i.invoice_date)) > 45
+                """
+            ).fetchall()
+            for r in bad_exp:
+                conn.execute("DELETE FROM reconciliations WHERE id = ?", (r["id"],))
+                affected_bank_ids.add(r["bank_tx_id"])
+
+            # 2. Remove false 'needs_alias' sequence_amount/unique_amount bank-to-named-customer links
+            #    where sender does NOT match the customer's canonical name or any of its aliases
+            bad_na = conn.execute(
+                """
+                SELECT m.id, m.bank_tx_id, b.extracted_sender, b.customer_id AS b_cid,
+                       i.customer_id AS i_cid, c.normalized_name AS c_norm
+                FROM reconciliations m
+                JOIN invoices i ON i.id = m.invoice_id
+                JOIN bank_transactions b ON b.id = m.bank_tx_id
+                JOIN customers c ON c.id = i.customer_id
+                WHERE m.match_method IN ('sequence_amount', 'unique_amount')
+                  AND m.confidence = 'needs_alias'
+                  AND COALESCE(i.direction, 'sale') = 'sale'
+                  AND c.normalized_name NOT IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')
+                  AND COALESCE(b.extracted_sender, '') != ''
+                """
+            ).fetchall()
+            na_removed = 0
+            for r in bad_na:
+                ns = normalize_text(r["extracted_sender"])
+                if not ns:
+                    continue
+                c_norm = r["c_norm"] or ""
+                # Keep if sender is obviously same entity or an explicit alias of that customer
+                if ns == c_norm or (len(ns) >= 6 and (ns in c_norm or c_norm in ns)):
+                    continue
+                has_al = conn.execute(
+                    "SELECT 1 FROM customer_aliases WHERE customer_id = ? AND normalized_alias = ?",
+                    (r["i_cid"], ns),
+                ).fetchone()
+                if has_al:
+                    continue
+                conn.execute("DELETE FROM reconciliations WHERE id = ?", (r["id"],))
+                affected_bank_ids.add(r["bank_tx_id"])
+                na_removed += 1
+
+            # Reset customer_id on affected bank_transactions and re-resolve cleanly from their real sender/alias
+            if affected_bank_ids:
+                placeholders = ",".join("?" for _ in affected_bank_ids)
+                conn.execute(
+                    f"UPDATE bank_transactions SET customer_id = NULL WHERE id IN ({placeholders})",
+                    list(affected_bank_ids),
+                )
+                resolve_bank_customers(conn)
+
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-FIX-CROSS] Đã gỡ {len(bad_exp)} lệnh ghép nhầm khác năm (explicit_col) và "
+                f"{na_removed} lệnh ghép nhầm người lạ (needs_alias), khôi phục {len(affected_bank_ids)} GD ngân hàng."
+            )
+    except Exception as exc:
+        print(f"[AUTO-FIX-CROSS] Lỗi dọn ghép nhầm: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2196,6 +2284,7 @@ def main():
     _run_startup_retail_placeholder_repair()
     _run_startup_ar_bank_consistency_repair()
     _run_startup_merge_ngo_viet_bao_to_dong_kinh()
+    _run_startup_fix_false_cross_matches()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"

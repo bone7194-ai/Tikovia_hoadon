@@ -424,12 +424,12 @@ def run_auto_reconcile(
                     c for c in cands
                     if (not tx_yr)
                     or (c.get("invoice_date") or "")[:4] == tx_yr
-                    or _date_diff_days(tx["tx_date"], c.get("invoice_date") or "") <= 150
+                    or _date_diff_days(tx["tx_date"], c.get("invoice_date") or "") <= 45
                 ]
                 if near_cands:
                     cands = near_cands
                 else:
-                    # Nếu tất cả ứng viên đều cách > 150 ngày (khác hẳn năm) -> bỏ qua để tránh ghép nhầm khác năm
+                    # Nếu tất cả ứng viên đều khác năm và cách > 45 ngày -> bỏ qua để tránh ghép nhầm khác năm
                     continue
 
                 if len(cands) > 1:
