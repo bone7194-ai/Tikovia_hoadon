@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-29-v108"
+APP_VERSION = "2026-12-30-v109"
 
 from db import (
     BASE_DIR,
@@ -844,6 +844,56 @@ class AppHandler(BaseHTTPRequestHandler):
                         "none", {},
                     )
                 return self._send_json({"ok": True, "bank_tx_id": tx_id, "unmatched_reconciliations": del_rec})
+
+            if path == "/api/invoices/assign":
+                body = self._read_json_body()
+                inv_id = int(body["invoice_id"])
+                cid = int(body["customer_id"])
+                with get_conn() as conn:
+                    inv = conn.execute("SELECT id, series, invoice_no, customer_id FROM invoices WHERE id = ?", (inv_id,)).fetchone()
+                    if not inv:
+                        return self._send_json({"error": "Không tìm thấy hóa đơn"}, status=404)
+                    cust = conn.execute("SELECT id, canonical_name FROM customers WHERE id = ?", (cid,)).fetchone()
+                    if not cust:
+                        return self._send_json({"error": "Không tìm thấy khách hàng / nhà cung cấp"}, status=404)
+                    conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (cid, inv_id))
+                    # Detach any reconciliation linking this invoice to a DIFFERENT customer's bank tx
+                    del_rec = conn.execute(
+                        """
+                        DELETE FROM reconciliations
+                        WHERE invoice_id = ?
+                          AND bank_tx_id IN (
+                              SELECT id FROM bank_transactions WHERE customer_id IS NOT NULL AND customer_id != ?
+                          )
+                        """,
+                        (inv_id, cid),
+                    ).rowcount
+                    log_action(
+                        conn, "invoice_assign",
+                        f"Gán HĐ {inv['series']}-{inv['invoice_no']} → {cust['canonical_name']}",
+                        f"Đổi customer_id {inv['customer_id']} → {cid}" + (f" (gỡ {del_rec} khớp NH cũ)" if del_rec else ""),
+                        "update_fields",
+                        {"table": "invoices", "id": inv_id, "fields": {"customer_id": inv["customer_id"]}},
+                    )
+                return self._send_json({"ok": True, "invoice_id": inv_id, "customer_id": cid, "unmatched_reconciliations": del_rec})
+
+            if path == "/api/invoices/unassign":
+                body = self._read_json_body()
+                inv_id = int(body["invoice_id"])
+                with get_conn() as conn:
+                    inv = conn.execute("SELECT id, series, invoice_no, customer_id FROM invoices WHERE id = ?", (inv_id,)).fetchone()
+                    if not inv:
+                        return self._send_json({"error": "Không tìm thấy hóa đơn"}, status=404)
+                    del_rec = conn.execute("DELETE FROM reconciliations WHERE invoice_id = ?", (inv_id,)).rowcount
+                    conn.execute("UPDATE invoices SET customer_id = NULL WHERE id = ?", (inv_id,))
+                    log_action(
+                        conn, "invoice_unassign",
+                        f"Gỡ gán HĐ {inv['series']}-{inv['invoice_no']} khỏi công nợ",
+                        f"Bỏ gán customer_id={inv['customer_id']} và gỡ {del_rec} liên kết khớp NH",
+                        "update_fields",
+                        {"table": "invoices", "id": inv_id, "fields": {"customer_id": inv["customer_id"]}},
+                    )
+                return self._send_json({"ok": True, "invoice_id": inv_id, "unmatched_reconciliations": del_rec})
 
             if path == "/api/bank/ledger-target":
                 body = self._read_json_body()
@@ -2416,6 +2466,67 @@ def _run_startup_sync_all_aliases_to_ar():
         print(f"[AUTO-SYNC-ALIAS-AR] Lỗi đồng bộ alias vào công nợ: {exc}")
 
 
+def _run_startup_merge_duplicate_aliased_customers():
+    """One-time merge of duplicate customer records where Customer A's normalized_name is explicitly
+    registered as an alias of Customer B (e.g. 'HỘ KINH DOANH QUÁN CƠM BỐN LANH (0766767568)' ->
+    'HỘ KINH DOANH QUÁN CƠM BỐN LANH', 'Nguyễn Thị Nhất' -> 'HỘ KINH DOANH NGUYỄN THỊ NHẤT',
+    'NGUYỄN THỊ MỸ TANG' -> 'HỘ KINH DOANH NGUYỄN THỊ MỸ TANG'), while keeping 'Lê Thị Tuyết' (2025) separate."""
+    flag_key = "auto_merge_dup_aliased_customers_v1"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            retail_ids = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+                ).fetchall()
+            }
+            rids_sql = ",".join(str(x) for x in sorted(retail_ids)) if retail_ids else "-1"
+            pairs = conn.execute(
+                f"""
+                SELECT c1.id AS src_id, c1.canonical_name AS src_name, c1.normalized_name AS src_norm,
+                       c2.id AS dst_id, c2.canonical_name AS dst_name, c2.normalized_name AS dst_norm
+                FROM customer_aliases a
+                JOIN customers c1 ON c1.normalized_name = a.normalized_alias AND c1.id != a.customer_id
+                JOIN customers c2 ON c2.id = a.customer_id
+                WHERE c1.id NOT IN ({rids_sql}) AND c2.id NOT IN ({rids_sql})
+                """
+            ).fetchall()
+            merged_cnt = 0
+            invs_moved = 0
+            bank_moved = 0
+            merged_ids: set[int] = set()
+            has_mp = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_payments'").fetchone())
+            for p in pairs:
+                src_id, dst_id = p["src_id"], p["dst_id"]
+                if src_id in merged_ids or dst_id in merged_ids:
+                    continue
+                # Preserve user's explicit 2025/2026 split for Lê Thị Tuyết vs HỘ KINH DOANH BÉ TUYẾT
+                if p["src_norm"] == "LE THI TUYET" and p["dst_norm"] == "HO KINH DOANH BE TUYET":
+                    continue
+                invs_moved += conn.execute("UPDATE invoices SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id)).rowcount
+                bank_moved += conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id)).rowcount
+                if has_mp:
+                    conn.execute("UPDATE manual_payments SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id))
+                conn.execute("UPDATE OR IGNORE customer_aliases SET customer_id = ? WHERE customer_id = ?", (dst_id, src_id))
+                conn.execute("DELETE FROM customer_aliases WHERE customer_id = ?", (src_id,))
+                conn.execute("DELETE FROM opening_balances WHERE customer_id = ?", (src_id,))
+                conn.execute("DELETE FROM customers WHERE id = ?", (src_id,))
+                merged_ids.add(src_id)
+                merged_cnt += 1
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(
+                f"[AUTO-MERGE-DUP-CUST] Đã gộp {merged_cnt} khách hàng trùng tên/alias ({invs_moved} HĐ, {bank_moved} GD NH) về đúng sổ chính."
+            )
+    except Exception as exc:
+        print(f"[AUTO-MERGE-DUP-CUST] Lỗi gộp khách hàng trùng: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2428,6 +2539,7 @@ def main():
     _run_startup_fix_false_cross_matches()
     _run_startup_restore_matched_ignored_bank()
     _run_startup_sync_all_aliases_to_ar()
+    _run_startup_merge_duplicate_aliased_customers()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"

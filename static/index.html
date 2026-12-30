@@ -3980,9 +3980,9 @@
         if (dFrom && inv.invoice_date < dFrom) return false;
         if (dTo && inv.invoice_date > dTo) return false;
         if (cfDate && !fmtDateVN(inv.invoice_date).toLowerCase().includes(cfDate) && !String(inv.invoice_date || "").includes(cfDate)) return false;
-        if (cfNo && !matchVN(`${inv.series}-${inv.invoice_no}`, cfNo)) return false;
+        if (cfNo && !matchInvNo(inv, cfNo)) return false;
         if (cfKind && !matchVN(inv.party_kind || "", cfKind)) return false;
-        if (cfParty && !matchVN(`${inv.party_name} ${inv.party_tax} ${inv.canonical_name || ""} ${inv.items_summary || ""}`, cfParty)) return false;
+        if (cfParty && !matchVN(`${inv.party_name} ${inv.party_tax} ${inv.canonical_name || ""}`, cfParty)) return false;
         if (cfPreTax && !matchNumExpr(inv.amount_before_tax || 0, cfPreTax)) return false;
         if (cfTot && !matchNumExpr(inv.total_amount || 0, cfTot)) return false;
         if (cfRem && !matchNumExpr(inv.remaining_amount || 0, cfRem)) return false;
@@ -4076,6 +4076,8 @@
           <td style="white-space:nowrap;">
             ${inv.item_count > 0 ? `<button class="btn btn-sm" onclick="openInvoiceItemsModal(${inv.id}, '${esc(inv.series + "-" + inv.invoice_no)}', '${esc(pName).replace(/'/g, "\\'")}')">📦 Hàng hóa</button>` : ""}
             ${inv.customer_id ? `<button class="btn btn-sm" onclick="jumpToLedger(${inv.customer_id}, '${inv.direction}')">Công nợ</button>` : ""}
+            <button class="btn btn-sm" title="Gán hoặc đổi Khách hàng / NCC cho hóa đơn này" onclick="openInvoiceAssignModal(${inv.id})">🔁 ${inv.customer_id ? "Đổi KH" : "Gán KH"}</button>
+            ${inv.customer_id ? `<button class="btn btn-sm btn-danger" title="Gỡ hóa đơn này khỏi công nợ hiện tại" onclick="unassignInvoiceFromLedger(${inv.id}, '${esc(inv.series + "-" + inv.invoice_no)}')">✖ Gỡ</button>` : ""}
             ${inv.customer_id && !["cancelled", "replaced"].includes(inv.usage_status) ? `<button class="btn btn-sm btn-success" title="Ghi nhận tiền mặt / bù trừ cho hóa đơn này" onclick="openManualPayModal('${inv.direction}', {customerId:${inv.customer_id}, date:'${esc(inv.invoice_date)}', amount:${inv.remaining_amount > 0 ? inv.remaining_amount : inv.total_amount}, ref:'${esc(inv.series + "-" + inv.invoice_no)}'})">💵 TM / Bù trừ</button>` : ""}
             ${(inv.usage_status === "unused" || inv.usage_status === "partial") ? `<button class="btn btn-sm btn-primary" onclick="jumpToUnmatchedBank('${inv.direction}')">Ghép NH</button>` : ""}
           </td>
@@ -5733,7 +5735,7 @@
             + `<button class="btn btn-sm btn-danger" title="Gỡ giao dịch này khỏi công nợ (không xóa dòng sao kê NH)" onclick="unassignBankFromLedger(${ev.bank_tx_id}, '${esc(ev.ref)}')">✖ Gỡ</button>`
           : "";
         const mainActionBtn = ev.kind === "invoice"
-          ? `${isUnmatchedInv ? `<button class="btn btn-sm btn-primary" onclick="openInvBankMatchModal(${ev.invoice_id}, '${dirStr}', ${cid}, '${esc(ev.ref)}', '${esc(ev.date)}', ${ev.debit || 0})">🔗 Ghép NH</button>` : ""}<button class="btn btn-sm btn-success" onclick="openManualPayModal('${dirStr}', {customerId:${cid}, date:'${esc(ev.date)}', amount:${remInvAmt}, ref:'${esc(ev.ref)}'})">💵 ${isPur ? "Chi TM / Bù trừ" : "Thu TM / Bù trừ"}</button>`
+          ? `${isUnmatchedInv ? `<button class="btn btn-sm btn-primary" onclick="openInvBankMatchModal(${ev.invoice_id}, '${dirStr}', ${cid}, '${esc(ev.ref)}', '${esc(ev.date)}', ${ev.debit || 0})">🔗 Ghép NH</button>` : ""}<button class="btn btn-sm btn-success" onclick="openManualPayModal('${dirStr}', {customerId:${cid}, date:'${esc(ev.date)}', amount:${remInvAmt}, ref:'${esc(ev.ref)}'})">💵 ${isPur ? "Chi TM / Bù trừ" : "Thu TM / Bù trừ"}</button>${ev.invoice_id ? `<button class="btn btn-sm" title="Chuyển hóa đơn này sang KH/NCC khác" onclick="openInvoiceAssignModal(${ev.invoice_id})">🔁 Đổi KH/NCC</button><button class="btn btn-sm btn-danger" title="Gỡ hóa đơn này khỏi công nợ" onclick="unassignInvoiceFromLedger(${ev.invoice_id}, '${esc(ev.ref)}')">✖ Gỡ</button>` : ""}`
           : (isUnmatchedBank
             ? `<button class="btn btn-sm btn-primary" onclick="openMatchModal(${ev.bank_tx_id})">🔗 Ghép HĐ</button>${routeBtnHtml}`
             : (isBankRow
@@ -5999,17 +6001,52 @@
         .replace(/[\u0300-\u036f]/g, "")
         .replace(/[đĐ]/g, "d")
         .toLowerCase()
+        .replace(/[-_.,/()&:;+'"|]/g, " ")
         .replace(/\s+/g, " ")
         .trim();
+    }
+
+    function _matchTokenWordAware(h, hWords, tok) {
+      if (!tok) return true;
+      // Pure digits: match substring (for invoice numbers, tax codes, amounts, dates)
+      if (/^\d+$/.test(tok)) return h.includes(tok);
+      // Short alphabetic tokens (<= 4 chars like 'an', 'lanh', 'tam', 'hai', 'duc', 'my', 'bo', 'ga'):
+      // require matching at the START of a word so 'an' doesn't match 'ban'/'nhan'/'lanh' and 'lanh' doesn't match middle of another word.
+      if (tok.length <= 4) {
+        return hWords.some(w => w.startsWith(tok));
+      }
+      return h.includes(tok);
     }
 
     function matchVN(haystack, rawQuery) {
       const q = normVN(rawQuery);
       if (!q) return true;
       const h = normVN(haystack);
-      if (h.includes(q)) return true;
+      if (!h) return false;
       const tokens = q.split(" ").filter(Boolean);
-      return tokens.length > 1 && tokens.every(t => h.includes(t));
+      if (!tokens.length) return true;
+      const hWords = h.split(" ");
+      // If single multi-char phrase with spaces, check whole-word phrase first, then all tokens word-aware
+      if (tokens.length === 1) {
+        return _matchTokenWordAware(h, hWords, tokens[0]);
+      }
+      return tokens.every(t => _matchTokenWordAware(h, hWords, t));
+    }
+
+    function matchInvNo(inv, rawQuery) {
+      const q = String(rawQuery || "").trim().toLowerCase();
+      if (!q) return true;
+      const noStr = String(inv.invoice_no || "").trim().toLowerCase();
+      const fullStr = `${inv.series || ""}-${inv.invoice_no || ""}`.toLowerCase();
+      // If user typed pure digits (e.g. '330'), match exact invoice_no '330' or leading-zero '0000330' or prefix '330...'
+      if (/^\d+$/.test(q)) {
+        const noTrim = noStr.replace(/^0+/, "") || "0";
+        const qTrim = q.replace(/^0+/, "") || "0";
+        if (noStr === q || noTrim === qTrim) return true;
+        // Also allow prefix match if query has >= 2 digits (e.g. '330' matches '3301' only if user wants prefix, not '1330')
+        return noStr.startsWith(q) || noTrim.startsWith(qTrim);
+      }
+      return matchVN(fullStr, q);
     }
 
     function _renderSearchableOptions(selectId, query = "") {
@@ -6305,6 +6342,36 @@
       openModal("modal-alias");
     }
 
+    function openInvoiceAssignModal(invId) {
+      const inv = (state.invoices || []).find(x => x.id === invId);
+      if (!inv) return;
+      state.modalAliasMode = "invoice";
+      state.modalAliasTargetId = invId;
+      const isPur = inv.direction === "purchase";
+      const pName = inv.party_name || "(Khách lẻ trống tên)";
+      document.getElementById("modal-alias-title").textContent = `Gán / Đổi ${isPur ? "Nhà Cung Cấp" : "Khách Hàng"} Cho Hóa Đơn`;
+      document.getElementById("ma-info").innerHTML = `
+        <div><strong>Hóa đơn:</strong> <code>${esc(inv.series)}-${esc(inv.invoice_no)}</code> (${esc(fmtDateVN(inv.invoice_date))}) • <strong>${fmtMoney(inv.total_amount)}</strong></div>
+        <div><strong>Tên trên HĐ:</strong> ${esc(pName)} ${inv.party_tax ? `(MST: ${esc(inv.party_tax)})` : ""}</div>
+      `;
+      document.getElementById("ma-cust-select").value = inv.customer_id || "";
+      syncSearchableSelect("ma-cust-select");
+      document.getElementById("ma-new-cust").value = "";
+      document.getElementById("ma-note").value = "";
+      openModal("modal-alias");
+    }
+
+    async function unassignInvoiceFromLedger(invId, invRef) {
+      if (!confirm(`Gỡ hóa đơn "${invRef || invId}" khỏi công nợ hiện tại?\n(Hóa đơn vẫn giữ nguyên ở Tab 2. Hóa Đơn để bạn gán lại sang KH/NCC khác.)`)) return;
+      await api("/api/invoices/unassign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ invoice_id: invId }),
+      });
+      toast(`✅ Đã gỡ hóa đơn ${invRef || invId} khỏi công nợ!`);
+      await refreshAll();
+    }
+
     function openBankAliasModal(txId) {
       const tx = state.unmatchedBank.find(x => x.id === txId) || (state.allBank || []).find(x => x.id === txId);
       state.modalAliasMode = "bank";
@@ -6344,6 +6411,21 @@
         cid = res.customer_id;
       }
       if (!cid) return alert("Hãy chọn khách hàng có sẵn hoặc nhập tên khách hàng mới.");
+
+      if (state.modalAliasMode === "invoice") {
+        await api("/api/invoices/assign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            invoice_id: state.modalAliasTargetId,
+            customer_id: Number(cid),
+          }),
+        });
+        closeModal("modal-alias");
+        toast("✅ Đã gán / đổi Khách hàng cho hóa đơn!");
+        await refreshAll();
+        return;
+      }
 
       if (state.modalAliasMode === "match") {
         await api("/api/reconcile/save-alias", {
