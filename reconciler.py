@@ -642,6 +642,13 @@ def run_auto_reconcile(
             )
             record_match(tx_id, inv["id"], "unique_amount", "needs_alias" if sender else "medium", note)
 
+        retail_ph_ids_dp = {
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+            ).fetchall()
+        }
+
         # Pass 4: DP Sequence Alignment (runs globally for <= 600 items, or per-date slices for large multi-month imports)
         def run_dp_slice(slice_txs: list[dict], slice_invs: list[dict]):
             n, m = len(slice_txs), len(slice_invs)
@@ -654,6 +661,18 @@ def run_auto_reconcile(
                     return -1.0
                 if _date_diff_days(tx["tx_date"], inv["invoice_date"]) > date_window_days:
                     return -1.0
+                # HARD GUARD: Never auto-match two DIFFERENT real named customers (e.g. Hồ Thanh Bình vs SOHO Đà Nẵng)
+                tx_cid = tx.get("customer_id")
+                inv_cid = inv.get("customer_id")
+                tx_is_real = bool(tx_cid) and tx_cid not in retail_ph_ids_dp
+                inv_is_real = bool(inv_cid) and inv_cid not in retail_ph_ids_dp
+                if tx_is_real and inv_is_real and tx_cid != inv_cid:
+                    return -1.0
+                # Also never auto-match a named real customer's invoice to a stranger's bank tx by amount alone
+                if inv_is_real and (not tx_is_real):
+                    sender_s = tx.get("extracted_sender") or tx.get("raw_counterparty") or ""
+                    if sender_s and inv.get("buyer_name") and not _name_matches(sender_s, inv["buyer_name"]):
+                        return -1.0
                 score = 1000.0 - float(diff)
                 try:
                     inv_num = int(inv["invoice_no"])

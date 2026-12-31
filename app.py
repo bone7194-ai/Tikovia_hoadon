@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-30-v109"
+APP_VERSION = "2026-12-31-v110"
 
 from db import (
     BASE_DIR,
@@ -2527,6 +2527,47 @@ def _run_startup_merge_duplicate_aliased_customers():
         print(f"[AUTO-MERGE-DUP-CUST] Lỗi gộp khách hàng trùng: {exc}")
 
 
+def _run_startup_clean_cross_customer_seq():
+    """One-time cleanup: delete any sequence_amount/unique_amount reconciliation where bank tx and invoice
+    belong to two DIFFERENT real named customers (e.g. Hồ Thanh Bình wrongly re-matched onto SOHO Đà Nẵng)."""
+    flag_key = "auto_clean_cross_customer_seq_v2"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
+            if row and row["value"] == "1":
+                return
+            retail_ids = {
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+                ).fetchall()
+            }
+            rids_sql = ",".join(str(x) for x in sorted(retail_ids)) if retail_ids else "-1"
+            del_cnt = conn.execute(
+                f"""
+                DELETE FROM reconciliations
+                WHERE match_method IN ('sequence_amount', 'unique_amount')
+                  AND id IN (
+                      SELECT m.id
+                      FROM reconciliations m
+                      JOIN bank_transactions b ON b.id = m.bank_tx_id
+                      JOIN invoices i ON i.id = m.invoice_id
+                      WHERE COALESCE(i.direction, 'sale') = 'sale'
+                        AND b.customer_id IS NOT NULL AND i.customer_id IS NOT NULL
+                        AND b.customer_id NOT IN ({rids_sql}) AND i.customer_id NOT IN ({rids_sql})
+                        AND b.customer_id != i.customer_id
+                  )
+                """
+            ).rowcount
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+                (flag_key,),
+            )
+            print(f"[AUTO-CLEAN-SEQ] Đã gỡ {del_cnt} lệnh ghép tự động nhầm giữa 2 khách hàng khác nhau.")
+    except Exception as exc:
+        print(f"[AUTO-CLEAN-SEQ] Lỗi dọn ghép nhầm: {exc}")
+
+
 def main():
     init_db()
     with get_conn() as _conn:
@@ -2540,6 +2581,7 @@ def main():
     _run_startup_restore_matched_ignored_bank()
     _run_startup_sync_all_aliases_to_ar()
     _run_startup_merge_duplicate_aliased_customers()
+    _run_startup_clean_cross_customer_seq()
     host = os.environ.get("HOST", "0.0.0.0" if IN_DOCKER else "127.0.0.1").strip() or "127.0.0.1"
     base_port = int(os.environ.get("PORT", "8765"))
     default_url = f"http://127.0.0.1:{base_port}"
