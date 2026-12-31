@@ -494,6 +494,7 @@ def get_customer_ledger_summary(
                     "party_kind": classify_party_kind(c["canonical_name"], c["tax_code"], direction=dir_val),
                     "canonical_name": c["canonical_name"],
                     "tax_code": c["tax_code"],
+                    "zalo_name": (c["zalo_name"] if "zalo_name" in c.keys() else "") or "",
                     "address": c["address"],
                     "note": c["note"],
                     "invoice_count": inv_cnt,

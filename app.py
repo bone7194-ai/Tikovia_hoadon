@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2026-12-31-v110"
+APP_VERSION = "2026-12-31-v111"
 
 from db import (
     BASE_DIR,
@@ -914,6 +914,14 @@ class AppHandler(BaseHTTPRequestHandler):
                         "none", {},
                     )
                 return self._send_json({"ok": True, "bank_tx_id": tx_id, "ledger_target": target})
+
+            if path == "/api/customers/zalo":
+                body = self._read_json_body()
+                cid = int(body["customer_id"])
+                zalo_name = normalize_nfc(body.get("zalo_name") or "").strip()
+                with get_conn() as conn:
+                    conn.execute("UPDATE customers SET zalo_name = ? WHERE id = ?", (zalo_name, cid))
+                return self._send_json({"ok": True, "customer_id": cid, "zalo_name": zalo_name})
 
             if path == "/api/customers/update":
                 body = self._read_json_body()

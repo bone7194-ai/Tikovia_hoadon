@@ -1338,6 +1338,7 @@
                 <th class="stt">STT</th>
                 <th class="th-sort" onclick="toggleLedgerSort('canonical_name', this)">Khách hàng chuẩn (HĐ Bán ra) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-ledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều KH)" onclick="openExcelFilter(event, 'ledger', 'canonical_name')">▾</button></th>
                 <th class="th-sort" onclick="toggleLedgerSort('tax_code', this)">MST <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-ledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'ledger', 'tax_code')">▾</button></th>
+                <th class="th-sort" onclick="toggleLedgerSort('zalo_name', this)">💬 Tên Zalo <span class="sort-arrow">⇅</span></th>
                 <th>Tên NH / Alias đã gắn</th>
                 <th class="num th-sort" onclick="toggleLedgerSort('invoice_count', this)">Số HĐ <span class="sort-arrow">⇅</span></th>
                 <th class="num th-sort" onclick="toggleLedgerSort('bank_tx_count', this)">Số lần CK <span class="sort-arrow">⇅</span></th>
@@ -1352,6 +1353,7 @@
                 <th></th>
                 <th><input type="text" id="cf-led-name" placeholder="Tên KH / Công ty / HKD..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
                 <th><input type="text" id="cf-led-tax" placeholder="MST..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
+                <th><input type="text" id="cf-led-zalo" placeholder="Tên Zalo..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
                 <th><input type="text" id="cf-led-alias" placeholder="Tên NH / Số TK..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
                 <th><input type="text" id="cf-led-invcnt" placeholder=">0..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
                 <th><input type="text" id="cf-led-bankcnt" placeholder=">0..." oninput="resetPageAndRender('ledger', renderCustomerLedger)" /></th>
@@ -1464,6 +1466,7 @@
                 <th class="stt">STT</th>
                 <th class="th-sort" onclick="toggleSupLedgerSort('canonical_name', this)">Nhà cung cấp (HĐ Đầu vào) <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-supledger-canonical_name" title="Lọc kiểu Excel (tích chọn nhiều NCC)" onclick="openExcelFilter(event, 'supledger', 'canonical_name')">▾</button></th>
                 <th class="th-sort" onclick="toggleSupLedgerSort('tax_code', this)">MST <span class="sort-arrow">⇅</span><button type="button" class="xl-flt-btn" id="xlb-supledger-tax_code" title="Lọc theo MST" onclick="openExcelFilter(event, 'supledger', 'tax_code')">▾</button></th>
+                <th class="th-sort" onclick="toggleSupLedgerSort('zalo_name', this)">💬 Tên Zalo <span class="sort-arrow">⇅</span></th>
                 <th>Tên NH / TK đã gắn</th>
                 <th class="num th-sort" onclick="toggleSupLedgerSort('invoice_count', this)">Số HĐ Đầu vào <span class="sort-arrow">⇅</span></th>
                 <th class="num th-sort" onclick="toggleSupLedgerSort('bank_tx_count', this)">Số lần chi NH <span class="sort-arrow">⇅</span></th>
@@ -1478,6 +1481,7 @@
                 <th></th>
                 <th><input type="text" id="cf-sled-name" placeholder="Tên NCC / Công ty..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
                 <th><input type="text" id="cf-sled-tax" placeholder="MST..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
+                <th><input type="text" id="cf-sled-zalo" placeholder="Tên Zalo..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
                 <th><input type="text" id="cf-sled-alias" placeholder="Tên NH / Số TK..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
                 <th><input type="text" id="cf-sled-invcnt" placeholder=">0..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
                 <th><input type="text" id="cf-sled-bankcnt" placeholder=">0..." oninput="resetPageAndRender('supledger', renderSupplierLedger)" /></th>
@@ -5160,6 +5164,7 @@
       const qRaw = document.getElementById("search-ledger").value.trim();
       const cfName = (document.getElementById("cf-led-name")?.value || "").trim();
       const cfTax = (document.getElementById("cf-led-tax")?.value || "").trim();
+      const cfZalo = (document.getElementById("cf-led-zalo")?.value || "").trim();
       const cfAlias = (document.getElementById("cf-led-alias")?.value || "").trim();
       const cfInvCnt = (document.getElementById("cf-led-invcnt")?.value || "").trim();
       const cfBankCnt = (document.getElementById("cf-led-bankcnt")?.value || "").trim();
@@ -5177,6 +5182,7 @@
         const paidTotal = (c.total_bank_received || 0) + (c.total_manual_paid || 0);
         if (cfName && !matchVN(`${c.canonical_name} ${c.party_kind || ""} ${c.note || ""}`, cfName)) return false;
         if (cfTax && !matchVN(c.tax_code || "", cfTax)) return false;
+        if (cfZalo && !matchVN(c.zalo_name || "", cfZalo)) return false;
         if (cfAlias && !matchVN(aliasText || "Giống tên HĐ", cfAlias)) return false;
         if (cfInvCnt && !matchNumExpr(c.invoice_count || 0, cfInvCnt)) return false;
         if (cfBankCnt && !matchNumExpr(c.bank_tx_count || 0, cfBankCnt)) return false;
@@ -5187,7 +5193,7 @@
         if (cfBal && !matchNumExpr(c.balance || 0, cfBal)) return false;
         if (!_passXlFilters("ledger", c)) return false;
         if (!qRaw) return true;
-        return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
+        return matchVN(`${c.canonical_name} ${c.tax_code} ${c.zalo_name || ""} ${c.note || ""} ${aliasText}`, qRaw);
       });
 
       if (_ledgerSort.key) {
@@ -5221,7 +5227,7 @@
             hint += `<div style="margin-top:8px;">💡 Có <strong>${hiddenCustHits.length} khách hàng</strong> trong danh bạ chưa có HĐ/CK phát sinh — <button class="btn btn-sm" onclick="document.getElementById('chk-only-invoiced').checked=false; loadCustomerLedger();">Bỏ tích "Chỉ hiện KH có phát sinh" để xem</button></div>`;
           }
         }
-        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ khách hàng phù hợp.${hint}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="13" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ khách hàng phù hợp.${hint}</td></tr>`;
         return;
       }
       tbody.innerHTML = slice.map((c, idx) => {
@@ -5240,6 +5246,7 @@
             ${c.party_kind ? `<div style="margin-top:2px;">${partyKindBadge(c.party_kind)}</div>` : ""}
           </td>
           <td>${esc(c.tax_code)}</td>
+          <td>${renderZaloCellHtml(c.customer_id, c.zalo_name || "", "sale")}</td>
           <td>${aliasChips || `<span class="muted">Giống tên HĐ</span>`}</td>
           <td class="num">${c.invoice_count}</td>
           <td class="num">${c.bank_tx_count}</td>
@@ -5303,6 +5310,7 @@
       const qRaw = document.getElementById("search-sup-ledger").value.trim();
       const cfName = (document.getElementById("cf-sled-name")?.value || "").trim();
       const cfTax = (document.getElementById("cf-sled-tax")?.value || "").trim();
+      const cfZalo = (document.getElementById("cf-sled-zalo")?.value || "").trim();
       const cfAlias = (document.getElementById("cf-sled-alias")?.value || "").trim();
       const cfInvCnt = (document.getElementById("cf-sled-invcnt")?.value || "").trim();
       const cfBankCnt = (document.getElementById("cf-sled-bankcnt")?.value || "").trim();
@@ -5320,6 +5328,7 @@
         const paidTotal = (c.total_bank_received || 0) + (c.total_manual_paid || 0);
         if (cfName && !matchVN(`${c.canonical_name} ${c.party_kind || ""} ${c.note || ""}`, cfName)) return false;
         if (cfTax && !matchVN(c.tax_code || "", cfTax)) return false;
+        if (cfZalo && !matchVN(c.zalo_name || "", cfZalo)) return false;
         if (cfAlias && !matchVN(aliasText || "Giống tên HĐ", cfAlias)) return false;
         if (cfInvCnt && !matchNumExpr(c.invoice_count || 0, cfInvCnt)) return false;
         if (cfBankCnt && !matchNumExpr(c.bank_tx_count || 0, cfBankCnt)) return false;
@@ -5330,7 +5339,7 @@
         if (cfBal && !matchNumExpr(c.balance || 0, cfBal)) return false;
         if (!_passXlFilters("supledger", c)) return false;
         if (!qRaw) return true;
-        return matchVN(`${c.canonical_name} ${c.tax_code} ${c.note || ""} ${aliasText}`, qRaw);
+        return matchVN(`${c.canonical_name} ${c.tax_code} ${c.zalo_name || ""} ${c.note || ""} ${aliasText}`, qRaw);
       });
 
       if (_supLedgerSort.key) {
@@ -5364,7 +5373,7 @@
             hint += `<div style="margin-top:8px;">💡 Có <strong>${hiddenSupHits.length} nhà cung cấp</strong> trong danh bạ chưa phát sinh HĐ/CK — <button class="btn btn-sm" onclick="document.getElementById('chk-only-sup-invoiced').checked=false; loadSupplierLedger();">Bỏ tích "Chỉ hiện NCC có phát sinh" để xem</button></div>`;
           }
         }
-        tbody.innerHTML = `<tr><td colspan="12" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ nhà cung cấp phù hợp.${hint}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="13" class="muted" style="text-align:center;padding:18px;">Chưa có dữ liệu công nợ nhà cung cấp phù hợp.${hint}</td></tr>`;
         return;
       }
       tbody.innerHTML = slice.map((c, idx) => {
@@ -5383,6 +5392,7 @@
             ${c.party_kind ? `<div style="margin-top:2px;">${partyKindBadge(c.party_kind)}</div>` : ""}
           </td>
           <td>${esc(c.tax_code)}</td>
+          <td>${renderZaloCellHtml(c.customer_id, c.zalo_name || "", "purchase")}</td>
           <td>${aliasChips || `<span class="muted">Giống tên HĐ</span>`}</td>
           <td class="num">${c.invoice_count}</td>
           <td class="num">${c.bank_tx_count}</td>
@@ -5403,6 +5413,55 @@
           </td>
         </tr>`;
       }).join("");
+    }
+
+    function renderZaloCellHtml(cid, zaloName, dir) {
+      const z = (zaloName || "").trim();
+      const key = `${dir}-${cid}`;
+      return `
+        <div id="zalo-view-${key}" style="display:flex;align-items:center;gap:5px;min-width:125px;">
+          <span style="flex:1;color:${z ? "#0369a1" : "#94a3b8"};font-weight:${z ? 600 : 400};cursor:pointer;" title="Bấm để sửa Tên Zalo" onclick="startEditZalo('${key}')">${z ? `💬 ${esc(z)}` : "+ Thêm Zalo"}</span>
+          <button type="button" class="btn btn-sm" style="padding:1px 5px;font-size:11px;" title="Nhập / sửa Tên Zalo" onclick="startEditZalo('${key}')">✏️</button>
+        </div>
+        <div id="zalo-edit-${key}" style="display:none;min-width:155px;">
+          <div style="display:flex;gap:4px;align-items:center;">
+            <input type="text" id="zalo-inp-${key}" value="${esc(z)}" placeholder="Tên Zalo..." style="flex:1;min-width:95px;padding:3px 6px;font-size:12px;" onkeydown="if(event.key==='Enter') saveZaloInline(${cid}, '${dir}', '${key}'); if(event.key==='Escape') cancelEditZalo('${key}');" />
+            <button type="button" class="btn btn-sm btn-primary" style="padding:2px 6px;" onclick="saveZaloInline(${cid}, '${dir}', '${key}')">💾</button>
+            <button type="button" class="btn btn-sm" style="padding:2px 5px;" onclick="cancelEditZalo('${key}')">✕</button>
+          </div>
+        </div>`;
+    }
+
+    function startEditZalo(key) {
+      const v = document.getElementById(`zalo-view-${key}`);
+      const e = document.getElementById(`zalo-edit-${key}`);
+      const inp = document.getElementById(`zalo-inp-${key}`);
+      if (v) v.style.display = "none";
+      if (e) e.style.display = "block";
+      if (inp) { inp.focus(); inp.select(); }
+    }
+
+    function cancelEditZalo(key) {
+      const v = document.getElementById(`zalo-view-${key}`);
+      const e = document.getElementById(`zalo-edit-${key}`);
+      if (e) e.style.display = "none";
+      if (v) v.style.display = "flex";
+    }
+
+    async function saveZaloInline(cid, dir, key) {
+      const inp = document.getElementById(`zalo-inp-${key}`);
+      const val = (inp?.value || "").trim();
+      await api("/api/customers/zalo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customer_id: cid, zalo_name: val }),
+      });
+      (state.customerLedger || []).forEach(c => { if (c.customer_id === cid) c.zalo_name = val; });
+      (state.supplierLedger || []).forEach(c => { if (c.customer_id === cid) c.zalo_name = val; });
+      (state.customers || []).forEach(c => { if (c.id === cid) c.zalo_name = val; });
+      toast(val ? `✅ Đã lưu Tên Zalo: ${val}` : "✅ Đã xóa Tên Zalo");
+      if (dir === "purchase") renderSupplierLedger();
+      else renderCustomerLedger();
     }
 
     function openOpeningModal(cid, direction, partyName, currentVal) {

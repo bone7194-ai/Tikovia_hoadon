@@ -521,6 +521,8 @@ def init_db():
             conn.execute("ALTER TABLE customers ADD COLUMN customer_type TEXT DEFAULT 'HKD / Công ty'")
         if "party_role" not in cust_cols:
             conn.execute("ALTER TABLE customers ADD COLUMN party_role TEXT DEFAULT 'customer'")
+        if "zalo_name" not in cust_cols:
+            conn.execute("ALTER TABLE customers ADD COLUMN zalo_name TEXT DEFAULT ''")
 
         inv_cols = {r[1] for r in conn.execute("PRAGMA table_info(invoices)").fetchall()}
         if "import_batch_id" not in inv_cols:
