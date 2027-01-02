@@ -110,11 +110,13 @@ def resolve_bank_customers(conn) -> int:
                 cust_core_padded.append((f" {cb} ", cb, c["id"], c["party_role"]))
 
     txs = conn.execute(
-        "SELECT id, tx_category, extracted_sender, raw_counterparty, counterparty_account, details, customer_id FROM bank_transactions WHERE tx_category IN ('sale_inflow', 'debit_expense')"
+        "SELECT id, tx_category, extracted_sender, raw_counterparty, counterparty_account, details, customer_id, COALESCE(manual_lock, 0) AS manual_lock FROM bank_transactions WHERE tx_category IN ('sale_inflow', 'debit_expense')"
     ).fetchall()
 
     updated = 0
     for tx in txs:
+        if tx["manual_lock"]:
+            continue
         cur_cid = tx["customer_id"]
         is_on_retail = cur_cid in retail_ph_ids
         if cur_cid is not None and not is_on_retail:
@@ -201,6 +203,7 @@ def resolve_bank_customers(conn) -> int:
                     UPDATE invoices
                     SET customer_id = ?
                     WHERE customer_id IN ({rph_sql})
+                      AND COALESCE(manual_lock, 0) = 0
                       AND COALESCE(direction, 'sale') = 'sale'
                       AND id IN (SELECT invoice_id FROM reconciliations WHERE bank_tx_id = ?)
                     """,
@@ -336,6 +339,10 @@ def run_auto_reconcile(
             inv_params,
         ).fetchall()
         all_sale_invs = {r["id"]: dict(r) for r in all_sale_rows}
+        rejected_pairs = {
+            (r[0], r[1])
+            for r in conn.execute("SELECT bank_tx_id, invoice_id FROM rejected_matches").fetchall()
+        }
 
         def record_match(
             tx_id: int,
@@ -347,6 +354,8 @@ def run_auto_reconcile(
             keep_partial: bool = False,
             allow_settled_inv: bool = False,
         ):
+            if (tx_id, inv_id) in rejected_pairs:
+                return
             tx = unmatched_txs.get(tx_id)
             inv = unmatched_invs.get(inv_id)
             is_extra_attach = False
@@ -390,10 +399,10 @@ def run_auto_reconcile(
             inv_cid = inv.get("customer_id")
             tx_is_real = bool(tx_cid) and tx_cid not in retail_ph_ids
             inv_is_real = bool(inv_cid) and inv_cid not in retail_ph_ids
-            if tx_is_real and not inv_is_real and confidence != "needs_alias":
+            if tx_is_real and not inv_is_real and not inv.get("manual_lock") and confidence != "needs_alias":
                 conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (tx_cid, inv_id))
                 inv["customer_id"] = tx_cid
-            elif inv_is_real and not tx_is_real and confidence != "needs_alias":
+            elif inv_is_real and not tx_is_real and not tx.get("manual_lock") and confidence != "needs_alias":
                 conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (inv_cid, tx_id))
                 tx["customer_id"] = inv_cid
 
@@ -870,6 +879,11 @@ def _run_supplier_reconcile_conn(
         tol_override: int | None = None,
     ):
         nonlocal matched_count
+        if conn.execute(
+            "SELECT 1 FROM rejected_matches WHERE bank_tx_id = ? AND invoice_id = ?",
+            (tx_id, inv_id),
+        ).fetchone():
+            return
         tx = unmatched_txs.get(tx_id)
         inv = unmatched_invs.get(inv_id)
         if not tx or not inv:
@@ -897,10 +911,10 @@ def _run_supplier_reconcile_conn(
             """,
             (tx_id, inv_id, matched_amt, diff, method, confidence, note, now_iso()),
         )
-        if tx.get("customer_id") and not inv.get("customer_id"):
+        if tx.get("customer_id") and not inv.get("customer_id") and not inv.get("manual_lock"):
             conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (tx["customer_id"], inv_id))
             inv["customer_id"] = tx["customer_id"]
-        elif inv.get("customer_id") and not tx.get("customer_id"):
+        elif inv.get("customer_id") and not tx.get("customer_id") and not tx.get("manual_lock"):
             conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (inv["customer_id"], tx_id))
             tx["customer_id"] = inv["customer_id"]
 
@@ -1356,10 +1370,15 @@ def manual_match(
             conn.execute("UPDATE bank_transactions SET tx_category = ? WHERE id = ?", (new_cat, bank_tx_id))
 
         if target_cid:
-            conn.execute("UPDATE bank_transactions SET customer_id = ? WHERE id = ?", (target_cid, bank_tx_id))
+            conn.execute("UPDATE bank_transactions SET customer_id = ?, manual_lock = 1 WHERE id = ?", (target_cid, bank_tx_id))
             for inv in invs:
                 if not inv["customer_id"]:
-                    conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (target_cid, inv["id"]))
+                    conn.execute("UPDATE invoices SET customer_id = ?, manual_lock = 1 WHERE id = ?", (target_cid, inv["id"]))
+        for inv in invs:
+            conn.execute(
+                "DELETE FROM rejected_matches WHERE bank_tx_id = ? AND invoice_id = ?",
+                (bank_tx_id, inv["id"]),
+            )
 
         if save_alias and target_cid:
             sender_alias = tx["extracted_sender"] or tx["raw_counterparty"] or ""

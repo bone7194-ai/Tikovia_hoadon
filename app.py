@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2027-01-02-v113"
+APP_VERSION = "2027-01-02-v114"
 
 from db import (
     BASE_DIR,
@@ -704,7 +704,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         return self._send_json({"error": "Không tìm thấy giao dịch"}, status=404)
                     if category:
                         conn.execute(
-                            "UPDATE bank_transactions SET tx_category = ?, note = ? WHERE id = ?",
+                            "UPDATE bank_transactions SET tx_category = ?, note = ?, manual_lock = 1 WHERE id = ?",
                             (category, note, tx_id),
                         )
                         log_action(
@@ -734,9 +734,25 @@ class AppHandler(BaseHTTPRequestHandler):
                             restored_cat = "debit_expense" if is_deb_tx else "sale_inflow"
                             conn.execute("UPDATE bank_transactions SET tx_category = ? WHERE id = ?", (restored_cat, tx_id))
                         conn.execute(
-                            "UPDATE bank_transactions SET customer_id = ?, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id = ?",
+                            "UPDATE bank_transactions SET customer_id = ?, manual_lock = 1, note = CASE WHEN ? != '' THEN ? ELSE note END WHERE id = ?",
                             (cid, note, note, tx_id),
                         )
+                        # Remember detached reconciliations so auto-reconcile NEVER re-creates them
+                        old_recs = conn.execute(
+                            """
+                            SELECT bank_tx_id, invoice_id FROM reconciliations
+                            WHERE bank_tx_id = ?
+                              AND invoice_id IN (
+                                  SELECT id FROM invoices WHERE customer_id IS NOT NULL AND customer_id != ?
+                              )
+                            """,
+                            (tx_id, cid),
+                        ).fetchall()
+                        for orow in old_recs:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO rejected_matches (bank_tx_id, invoice_id, created_at) VALUES (?, ?, ?)",
+                                (orow["bank_tx_id"], orow["invoice_id"], now_iso()),
+                            )
                         # Detach any old reconciliation linking this bank tx to a DIFFERENT customer's invoice
                         conn.execute(
                             """
@@ -835,12 +851,17 @@ class AppHandler(BaseHTTPRequestHandler):
                     tx = conn.execute("SELECT id, tx_no, customer_id, ledger_target FROM bank_transactions WHERE id = ?", (tx_id,)).fetchone()
                     if not tx:
                         return self._send_json({"error": "Không tìm thấy giao dịch ngân hàng"}, status=404)
+                    for orow in conn.execute("SELECT bank_tx_id, invoice_id FROM reconciliations WHERE bank_tx_id = ?", (tx_id,)).fetchall():
+                        conn.execute(
+                            "INSERT OR IGNORE INTO rejected_matches (bank_tx_id, invoice_id, created_at) VALUES (?, ?, ?)",
+                            (orow["bank_tx_id"], orow["invoice_id"], now_iso()),
+                        )
                     del_rec = conn.execute("DELETE FROM reconciliations WHERE bank_tx_id = ?", (tx_id,)).rowcount
-                    conn.execute("UPDATE bank_transactions SET customer_id = NULL, ledger_target = '' WHERE id = ?", (tx_id,))
+                    conn.execute("UPDATE bank_transactions SET customer_id = NULL, ledger_target = '', manual_lock = 1 WHERE id = ?", (tx_id,))
                     log_action(
                         conn, "bank_unassign",
                         f"Gỡ gán GD NH {tx['tx_no']} khỏi công nợ",
-                        f"Bỏ gán customer_id={tx['customer_id']} và gỡ {del_rec} liên kết khớp HĐ (vẫn giữ nguyên sao kê NH)",
+                        f"Bỏ gán customer_id={tx['customer_id']} và gỡ {del_rec} liên kết khớp HĐ (đã khóa chống tự ghi đè)",
                         "none", {},
                     )
                 return self._send_json({"ok": True, "bank_tx_id": tx_id, "unmatched_reconciliations": del_rec})
@@ -856,7 +877,21 @@ class AppHandler(BaseHTTPRequestHandler):
                     cust = conn.execute("SELECT id, canonical_name FROM customers WHERE id = ?", (cid,)).fetchone()
                     if not cust:
                         return self._send_json({"error": "Không tìm thấy khách hàng / nhà cung cấp"}, status=404)
-                    conn.execute("UPDATE invoices SET customer_id = ? WHERE id = ?", (cid, inv_id))
+                    conn.execute("UPDATE invoices SET customer_id = ?, manual_lock = 1 WHERE id = ?", (cid, inv_id))
+                    for orow in conn.execute(
+                        """
+                        SELECT bank_tx_id, invoice_id FROM reconciliations
+                        WHERE invoice_id = ?
+                          AND bank_tx_id IN (
+                              SELECT id FROM bank_transactions WHERE customer_id IS NOT NULL AND customer_id != ?
+                          )
+                        """,
+                        (inv_id, cid),
+                    ).fetchall():
+                        conn.execute(
+                            "INSERT OR IGNORE INTO rejected_matches (bank_tx_id, invoice_id, created_at) VALUES (?, ?, ?)",
+                            (orow["bank_tx_id"], orow["invoice_id"], now_iso()),
+                        )
                     # Detach any reconciliation linking this invoice to a DIFFERENT customer's bank tx
                     del_rec = conn.execute(
                         """
@@ -884,12 +919,17 @@ class AppHandler(BaseHTTPRequestHandler):
                     inv = conn.execute("SELECT id, series, invoice_no, customer_id FROM invoices WHERE id = ?", (inv_id,)).fetchone()
                     if not inv:
                         return self._send_json({"error": "Không tìm thấy hóa đơn"}, status=404)
+                    for orow in conn.execute("SELECT bank_tx_id, invoice_id FROM reconciliations WHERE invoice_id = ?", (inv_id,)).fetchall():
+                        conn.execute(
+                            "INSERT OR IGNORE INTO rejected_matches (bank_tx_id, invoice_id, created_at) VALUES (?, ?, ?)",
+                            (orow["bank_tx_id"], orow["invoice_id"], now_iso()),
+                        )
                     del_rec = conn.execute("DELETE FROM reconciliations WHERE invoice_id = ?", (inv_id,)).rowcount
-                    conn.execute("UPDATE invoices SET customer_id = NULL WHERE id = ?", (inv_id,))
+                    conn.execute("UPDATE invoices SET customer_id = NULL, manual_lock = 1 WHERE id = ?", (inv_id,))
                     log_action(
                         conn, "invoice_unassign",
                         f"Gỡ gán HĐ {inv['series']}-{inv['invoice_no']} khỏi công nợ",
-                        f"Bỏ gán customer_id={inv['customer_id']} và gỡ {del_rec} liên kết khớp NH",
+                        f"Bỏ gán customer_id={inv['customer_id']} và gỡ {del_rec} liên kết khớp NH (đã khóa chống tự ghi đè)",
                         "update_fields",
                         {"table": "invoices", "id": inv_id, "fields": {"customer_id": inv["customer_id"]}},
                     )
@@ -905,7 +945,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     tx = conn.execute("SELECT id, tx_no FROM bank_transactions WHERE id = ?", (tx_id,)).fetchone()
                     if not tx:
                         return self._send_json({"error": "Không tìm thấy giao dịch ngân hàng"}, status=404)
-                    conn.execute("UPDATE bank_transactions SET ledger_target = ? WHERE id = ?", (target, tx_id))
+                    conn.execute("UPDATE bank_transactions SET ledger_target = ?, manual_lock = 1 WHERE id = ?", (target, tx_id))
                     lbl = "Công nợ NCC" if target == "supplier" else ("Công nợ KH" if target == "customer" else "Tự động")
                     log_action(
                         conn, "bank_ledger_target",
@@ -1275,10 +1315,14 @@ class AppHandler(BaseHTTPRequestHandler):
                 with get_conn() as conn:
                     old = conn.execute("SELECT * FROM reconciliations WHERE id = ?", (rec_id,)).fetchone()
                     if old:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO rejected_matches (bank_tx_id, invoice_id, created_at) VALUES (?, ?, ?)",
+                            (old["bank_tx_id"], old["invoice_id"], now_iso()),
+                        )
                         log_action(
                             conn, "match_delete",
                             f"Hủy ghép cặp #{rec_id} (NH #{old['bank_tx_id']} ↔ HĐ #{old['invoice_id']})",
-                            f"Số tiền khớp: {int(old['matched_amount'] or 0):,}đ",
+                            f"Số tiền khớp: {int(old['matched_amount'] or 0):,}đ (đã khóa không tự ghép lại cặp này)",
                             "restore_row", {"table": "reconciliations", "data": dict(old)},
                         )
                     conn.execute("DELETE FROM reconciliations WHERE id = ?", (rec_id,))

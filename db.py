@@ -531,6 +531,8 @@ def init_db():
             conn.execute("ALTER TABLE invoices ADD COLUMN direction TEXT NOT NULL DEFAULT 'sale'")
         if "note" not in inv_cols:
             conn.execute("ALTER TABLE invoices ADD COLUMN note TEXT DEFAULT ''")
+        if "manual_lock" not in inv_cols:
+            conn.execute("ALTER TABLE invoices ADD COLUMN manual_lock INTEGER NOT NULL DEFAULT 0")
 
         # Upgrade invoices UNIQUE constraint from (series, invoice_no) to (direction, series, invoice_no, seller_tax_code)
         inv_ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='invoices'").fetchone()
@@ -611,6 +613,18 @@ def init_db():
             conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_status TEXT NOT NULL DEFAULT 'posted'")
         if "ledger_target" not in bank_cols:
             conn.execute("ALTER TABLE bank_transactions ADD COLUMN ledger_target TEXT DEFAULT ''")
+        if "manual_lock" not in bank_cols:
+            conn.execute("ALTER TABLE bank_transactions ADD COLUMN manual_lock INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS rejected_matches (
+                bank_tx_id INTEGER NOT NULL,
+                invoice_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (bank_tx_id, invoice_id)
+            )
+            """
+        )
 
         # Cleanup legacy bug where Excel 'Accounting Date' ('27/01/2026') was auto-mapped to bank account column
         # and saved into customer_aliases.bank_account, causing all transactions on the same date to match one customer.
