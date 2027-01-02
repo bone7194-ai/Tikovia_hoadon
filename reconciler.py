@@ -532,7 +532,13 @@ def run_auto_reconcile(
                 if cb:
                     invs_by_core.setdefault(cb, []).append(inv)
 
-        # Pass 1: Explicit invoice reference in transfer details
+        # Pass 1: Explicit invoice reference in transfer details (strict date + customer + amount guards)
+        retail_ph_ids_p1 = {
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM customers WHERE normalized_name IN ('NGUOI MUA KHONG CUNG CAP THONG TIN', 'BAN CHO NGUOI TIEU DUNG')"
+            ).fetchall()
+        }
         for tx_id in list(unmatched_txs.keys()):
             tx = unmatched_txs.get(tx_id)
             if not tx:
@@ -540,15 +546,36 @@ def run_auto_reconcile(
             refs = extract_invoice_refs_from_details(tx["details"])
             if not refs:
                 continue
+            tx_cid = tx.get("customer_id")
+            tx_is_real = bool(tx_cid) and tx_cid not in retail_ph_ids_p1
+            sender_s = tx.get("extracted_sender") or tx.get("raw_counterparty") or ""
             cands = []
             for rno in refs:
                 for inv in invs_by_no_full.get(rno, []):
-                    if inv["id"] in unmatched_invs:
+                    if inv["id"] not in unmatched_invs:
+                        continue
+                    # Date guard: must be within 45 days and tx cannot be >10 days before invoice date
+                    ddiff = _date_diff_days(tx["tx_date"], inv["invoice_date"])
+                    if ddiff > 45:
+                        continue
+                    if tx.get("tx_date") and inv.get("invoice_date") and tx["tx_date"] < inv["invoice_date"] and ddiff > 10:
+                        continue
+                    inv_cid = inv.get("customer_id")
+                    inv_is_real = bool(inv_cid) and inv_cid not in retail_ph_ids_p1
+                    # Never match two DIFFERENT real customers
+                    if tx_is_real and inv_is_real and tx_cid != inv_cid:
+                        continue
+                    same_party = (
+                        (tx_cid and inv_cid and tx_cid == inv_cid)
+                        or (sender_s and inv.get("buyer_name") and _name_matches(sender_s, inv["buyer_name"]))
+                    )
+                    amt_exact = abs(inv["total_amount"] - tx["credit_amount"]) <= tolerance
+                    # Only allow partial payment if same party; strangers must match amount strictly
+                    if amt_exact or (same_party and tx["credit_amount"] <= inv["total_amount"]):
                         cands.append(inv)
             if len(cands) == 1:
                 inv = cands[0]
-                if abs(inv["total_amount"] - tx["credit_amount"]) <= tolerance or tx["credit_amount"] <= inv["total_amount"]:
-                    record_match(tx_id, inv["id"], "exact_invoice_ref", "high", f"Số HĐ {inv['invoice_no']} trong nội dung CK")
+                record_match(tx_id, inv["id"], "exact_invoice_ref", "high", f"Số HĐ {inv['invoice_no']} trong nội dung CK")
 
         # Pass 2: Known customer_id (via alias or canonical) + amount within tolerance (indexed O(N))
         for tx_id in list(unmatched_txs.keys()):
