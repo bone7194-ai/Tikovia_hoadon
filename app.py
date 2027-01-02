@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2027-01-02-v112"
+APP_VERSION = "2027-01-02-v113"
 
 from db import (
     BASE_DIR,
@@ -2577,9 +2577,10 @@ def _run_startup_clean_cross_customer_seq():
 
 
 def _run_startup_clean_bad_exact_invoice_ref():
-    """One-time cleanup: delete false Pass-1 'exact_invoice_ref' sales matches caused by random numbers in transfer details
-    (e.g. NGUYEN THANH HIEN 30/05 -> SOHO C26MTK-92 23/09, or TRAN DUY HAI 12/12 -> THE VIEW C26TTK-7 07/09)."""
-    flag_key = "auto_clean_bad_exact_invoice_ref_v1"
+    """One-time cleanup: delete false Pass-1 'exact_invoice_ref' sales matches where bank sender is NOT
+    in that customer's Tab 8 alias list (Danh Sách & Gộp Tên) and does not match the customer's canonical name
+    (e.g. NGUYEN THANH HIEN wrongly matched to SOHO C26MTK-92)."""
+    flag_key = "auto_clean_bad_exact_invoice_ref_v2"
     try:
         with get_conn() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (flag_key,)).fetchone()
@@ -2593,46 +2594,36 @@ def _run_startup_clean_bad_exact_invoice_ref():
             }
             bad_rows = conn.execute(
                 """
-                SELECT m.id, m.bank_tx_id, b.tx_date, b.credit_amount, b.customer_id AS b_cid, b.extracted_sender,
-                       i.invoice_date, i.total_amount, i.customer_id AS i_cid, c.normalized_name AS i_norm
+                SELECT m.id, m.bank_tx_id, b.credit_amount, b.customer_id AS b_cid, b.extracted_sender,
+                       i.total_amount, i.customer_id AS i_cid, c.normalized_name AS i_norm
                 FROM reconciliations m
                 JOIN bank_transactions b ON b.id = m.bank_tx_id
                 JOIN invoices i ON i.id = m.invoice_id
                 LEFT JOIN customers c ON c.id = i.customer_id
                 WHERE m.match_method = 'exact_invoice_ref'
                   AND COALESCE(i.direction, 'sale') = 'sale'
+                  AND i.customer_id IS NOT NULL
                 """
             ).fetchall()
             del_cnt = 0
             reset_bank_ids: set[int] = set()
             for r in bad_rows:
-                ddiff_signed = conn.execute(
-                    "SELECT julianday(?) - julianday(?)", (r["tx_date"], r["invoice_date"])
-                ).fetchone()[0]
-                ddiff = abs(ddiff_signed or 0)
-                b_cid, i_cid = r["b_cid"], r["i_cid"]
-                b_real = bool(b_cid) and b_cid not in retail_ids
-                i_real = bool(i_cid) and i_cid not in retail_ids
+                i_cid = r["i_cid"]
+                if i_cid in retail_ids:
+                    continue
                 ns = normalize_text(r["extracted_sender"] or "")
                 i_norm = r["i_norm"] or ""
                 same_name = bool(ns and i_norm and (ns == i_norm or (len(ns) >= 6 and (ns in i_norm or i_norm in ns))))
                 has_al = bool(
-                    i_cid and ns and conn.execute(
+                    ns and conn.execute(
                         "SELECT 1 FROM customer_aliases WHERE customer_id = ? AND normalized_alias = ?",
                         (i_cid, ns),
                     ).fetchone()
                 )
-                is_bad = False
-                if ddiff > 45 or (ddiff_signed is not None and ddiff_signed < -10):
-                    is_bad = True
-                elif b_real and i_real and b_cid != i_cid:
-                    is_bad = True
-                elif abs((r["total_amount"] or 0) - (r["credit_amount"] or 0)) > 1000 and not same_name and not has_al:
-                    is_bad = True
-                if is_bad:
+                if not same_name and not has_al:
                     conn.execute("DELETE FROM reconciliations WHERE id = ?", (r["id"],))
                     del_cnt += 1
-                    if b_cid == i_cid and not same_name and not has_al:
+                    if r["b_cid"] == i_cid:
                         reset_bank_ids.add(r["bank_tx_id"])
             if reset_bank_ids:
                 ph = ",".join("?" for _ in reset_bank_ids)
@@ -2642,7 +2633,7 @@ def _run_startup_clean_bad_exact_invoice_ref():
                 "INSERT INTO app_settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
                 (flag_key,),
             )
-            print(f"[AUTO-CLEAN-EXACT-REF] Đã gỡ {del_cnt} lệnh ghép nhầm theo số HĐ trong nội dung CK, khôi phục {len(reset_bank_ids)} GD NH.")
+            print(f"[AUTO-CLEAN-EXACT-REF] Đã gỡ {del_cnt} lệnh ghép nhầm ngoài danh sách Gộp tên (Tab 8), khôi phục {len(reset_bank_ids)} GD NH.")
     except Exception as exc:
         print(f"[AUTO-CLEAN-EXACT-REF] Lỗi dọn ghép nhầm Pass 1: {exc}")
 
